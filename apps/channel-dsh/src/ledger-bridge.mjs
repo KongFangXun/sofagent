@@ -2367,9 +2367,11 @@ async function syncTicketInner(ticket, deps = {}) {
         const prevStep = rec.step;
         rec.step = isStop ? 'cancelled' : 'history_done';
         persistRec(st, cfg, ticket.id, rec, deps);
-        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        // 票结清 DSH worktree（0232 §一）：cleanupEndedWorktree 是同步 spawnSync（最坏 3 次 git × 30s 阻塞本轮 poll；
+        // 票结频次低，可接受）。不用 setImmediate「真异步」：只改时机不改阻塞时长，且 --once/进程退出路径会丢掉清理。
+        // 旧写法 `void Promise.resolve(fn()).catch()` 并不隔离异常（fn 同步抛出由 try/catch 接），已改为直呼。
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: rec.step, mode: 'history', object_ref: product.objectRef };
       }
@@ -2390,11 +2392,26 @@ async function syncTicketInner(ticket, deps = {}) {
         const prevStep = rec.step;
         rec.step = 'cancelled';
         persistRec(st, cfg, ticket.id, rec, deps);
-        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        // 票结清 DSH worktree（0232 §一）：同步 spawnSync，口径与理由同 history 块（不用 setImmediate）
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'cancelled', object_ref: product.objectRef };
+      }
+
+      // DF2 票结清理补位——live 票停在 submitted 后 ended：
+      //   rec.mode 首次同步即固化（上方 `if (!rec.mode) ...`），live 票永不进 history 块；failed_done 出口要求 step!=='submitted'；
+      //   person-stop 出口只认 by==='person' → 此前该路径零清理挂点，worktree 永久残留。
+      // 挂点判据（T1 实证）：挂在「票 ended」而非「submitted」——
+      //   ① submitted 时票未 ended，worker 可能仍在用目录；PR 刚发布必未合并，merge-base 门禁必 skip，挂了也是空转；
+      //   ② step==='submitted' 后 L2407 守卫（step!=='submitted' && curState==='assigned'）使 PR 回环 L2658/2675/2721 不再进入，
+      //      桥对 product.dir 不再有硬读：readHeadShaNow 对缺失目录容错回 null，execution_directory 只是结果里的字符串记录；
+      //   ③ 候选甲（PR 合并后）无挂点：桥不跟踪 PR 状态（无 prMerged 类字段），且 merge-base 门禁天然只在合并后才放行删除。
+      // 一次性守卫 rec.cleanupDone：与 DE1 prevStep 守卫同口径（本轮未合并 → skip 后不重试，残留交 listOrphanBranches 巡检）。
+      if (ticket.ended && rec.step === 'submitted' && !rec.cleanupDone) {
+        rec.cleanupDone = true;
+        persistRec(st, cfg, ticket.id, rec, deps);
+        try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
       }
 
       // 产物收口跳：只看 assignments 里最新一个 assignment（防前一次 failed、后一次 pending 重试时误拿旧报告送审）
@@ -2894,6 +2911,9 @@ async function syncTicketInner(ticket, deps = {}) {
           }
           if (spawnEvts.length) await emitBridgeSpans(spawnEvts, lfCtx, deps);
         }
+        // 此处（submitted 出口）**不挂** worktree 清理，原因：票尚未 ended，worker 可能 rework；
+        // 且 PR 回环 L2658/2675/2721 要回读 product.dir（rev-parse HEAD / publishPullRequest dir 校验）。
+        // 清理统一挂「票 ended」：history 块 / person-stop / failed_done / 上方 DF2 submitted 补位，四处同口径。
         rec.step = 'submitted';
         rec.submittedTo = toOrg;
         newSubmit = true;
@@ -2930,9 +2950,9 @@ async function syncTicketInner(ticket, deps = {}) {
         rec.step = 'failed_done';
         await emitStationAlert('worker_failed', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'failed_done', reasonCode: 'TESTS_FAIL', detail: lastReport?.summary || 'worker 未给出摘要' }, 'worker-fail:' + ticket.id + ':' + String(reportFingerprint(ticket) || '').slice(0, 12), { env, st, rec, nowMs: nowFn() }, deps);
         persistRec(st, cfg, ticket.id, rec, deps);
-        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        // 票结清 DSH worktree（0232 §一）：同步 spawnSync，口径与理由同 history 块（不用 setImmediate）
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'failed_done', object_ref: product.objectRef };
       }

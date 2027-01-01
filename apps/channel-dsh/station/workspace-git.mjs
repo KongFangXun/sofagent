@@ -331,21 +331,29 @@ const CLEANUP_GIT_ENV = Object.freeze({
  *   - `worktree remove` **绝不加强制参数**：脏树/被锁 → rc≠0 → 分支保留、目录不动，记 skip，不抛、不 rmSync 目录。
  *   - 主仓取法：`git -C <dir> rev-parse --git-common-dir` → realpath，即 worktree 所属主仓的 git 目录
  *     （bare 主仓是 `<repo>.git` 本身、非 bare 主仓是 `<main>/.git`），直接作 `git -C` 目标；不取父目录——bare 场景取父目录会落到仓库外。
- *   - 尽力而为：任何一步失败只 log，绝不抛；返回 `{ removed, skipped }` 供调用方观测。
+ *   - 孤儿回滚（Y4）：`branch -d` 仍可能 rc≠0（实测触发条件：分支配了 branch.<name>.merge 上游，且该上游**不含**
+ *     分支 tip——即便已合入 HEAD，git 也按「not fully merged (to upstream)」拒删）。
+ *     此时目录已删、分支残留 → DSH `wake()` 复活票 `worktree add -b agent/<name>`
+ *     撞已存在分支 fatal rc=255 → PrepareFailed 不自愈。故 `branch -d` 失败即 **回滚**：
+ *     `git worktree add <dir> <branch>`（不加 -b，分支已存在）把目录复建回来，恢复「目录+分支」原子；
+ *     复建也失败 → 记 `orphanBranches` 返回 + log `ORPHAN <branch>`，供运维用 listOrphanBranches 巡检处置。
+ *   - 尽力而为：任何一步失败只 log，绝不抛；返回 `{ removed, skipped, orphanBranches }` 供调用方观测。
  */
 export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gitBin = 'git', log = () => {} } = {}) {
   const removed = [];
   const skipped = [];
+  const orphanBranches = [];
+  const empty = { removed, skipped, orphanBranches };
   const suffix = typeof ticketId === 'string' && ticketId ? '-' + ticketId.slice(0, 12) : null;
-  if (!suffix || typeof workRoot !== 'string' || !workRoot) return { removed, skipped };
+  if (!suffix || typeof workRoot !== 'string' || !workRoot) return empty;
 
   let entries;
   try {
     entries = fs.readdirSync(workRoot, { withFileTypes: true });
   } catch (e) {
-    if (e && e.code === 'ENOENT') return { removed, skipped };
+    if (e && e.code === 'ENOENT') return empty;
     log(`worktree-cleanup: skip read ${workRoot} (${e?.code || e?.message || 'error'})`);
-    return { removed, skipped };
+    return empty;
   }
 
   const run = (args) => {
@@ -389,17 +397,56 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
       log(`worktree-cleanup: skip ${ent.name} (dirty or locked) [${why}]`);
       continue;
     }
-    // 第三步：目录已清，再删分支（不带 -D；门禁已确认合并，正常 rc=0；万一 rc≠0 只记 skip，不 force）。
+    // 第三步：目录已清，再删分支（不带 -D；门禁已确认合并，正常 rc=0）。
+    // rc≠0（如分支配了上游且未合入上游）→ 回滚复建目录，保持「目录+分支」原子；绝不 -D 强删。
     const bd = run(['-C', mainGitDir, 'branch', '-d', branch]);
     if (bd.status === 0) {
       removed.push(dir);
       log(`worktree-cleanup: removed ${ent.name}`);
-    } else {
-      skipped.push(dir);
-      log(`worktree-cleanup: skip ${ent.name}: worktree removed but branch delete failed [rc=${bd.status}]`);
+      continue;
     }
+    // 回滚：把刚移除的 worktree 按已存在分支复建回来（不加 -b；git 对已登记路径直接报错 → 落孤儿分支）
+    const rb = run(['-C', mainGitDir, 'worktree', 'add', realDir, branch]);
+    if (rb.status === 0 && fs.existsSync(realDir)) {
+      skipped.push(dir);
+      log(`worktree-cleanup: skip ${ent.name}: branch delete failed [rc=${bd.status}], worktree restored`);
+      continue;
+    }
+    // 复建也失败：分支成孤儿（无 worktree 指向）。只记不删，交 listOrphanBranches 巡检 + 运维处置
+    orphanBranches.push(branch);
+    skipped.push(dir);
+    log(`worktree-cleanup: ORPHAN ${branch} (branch delete rc=${bd.status}, restore rc=${rb.status})`);
   }
-  return { removed, skipped };
+  return { removed, skipped, orphanBranches };
+}
+
+/**
+ * 列主仓 `agent/*` 孤儿分支（无任何 worktree 指向）——运维巡检用，**只读不删**。
+ * List `agent/*` branches in `mainGitDir` with no worktree checked out on them. Read-only.
+ *
+ * 判据：`for-each-ref refs/heads/agent` 全量 vs `worktree list --porcelain` 的 `branch refs/heads/...` 行；
+ * 只认精确前缀 `agent/`（`for-each-ref refs/heads/agent` 会连带 `agent-deep` 等同前缀仓，须过滤）。
+ * 主仓不存在 / 非目录 / git 失败 → 返回 `[]`（巡检失败关闭为空，不抛）。
+ */
+export function listOrphanBranches({ mainGitDir, gitBin = 'git', log = () => {} } = {}) {
+  if (typeof mainGitDir !== 'string' || !mainGitDir) return [];
+  const run = (args) => {
+    const r = spawnSync(gitBin, [...GIT_SAFE_SPAWN_PREFIX, ...args], {
+      shell: false, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', env: CLEANUP_GIT_ENV,
+    });
+    return { status: r && typeof r.status === 'number' ? r.status : -1, stdout: String(r?.stdout ?? ''), stderr: String(r?.stderr ?? '') };
+  };
+  const refs = run(['-C', mainGitDir, 'for-each-ref', 'refs/heads/agent', '--format=%(refname:short)']);
+  if (refs.status !== 0) { log(`worktree-cleanup: orphan-list skip (for-each-ref rc=${refs.status})`); return []; }
+  const listed = run(['-C', mainGitDir, 'worktree', 'list', '--porcelain']);
+  if (listed.status !== 0) { log(`worktree-cleanup: orphan-list skip (worktree list rc=${listed.status})`); return []; }
+  const inUse = new Set();
+  for (const line of listed.stdout.split('\n')) {
+    if (line.startsWith('branch refs/heads/')) inUse.add(line.slice('branch refs/heads/'.length).trim());
+  }
+  return refs.stdout.split('\n').map((s) => s.trim())
+    .filter((b) => b.startsWith('agent/') && !inUse.has(b))
+    .sort();
 }
 
 const CLI_FLAG_MAP = {

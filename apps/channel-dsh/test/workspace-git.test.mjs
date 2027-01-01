@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SOFA_REPOS, DEFAULT_GITHUB_OWNER, validateOwner, branchForName, validateBranchName,
   resolveTargetRepo, readRepoBindings, prepareWorkspace, isLocalConfigKeyAllowed,
-  cleanupEndedWorktree,
+  cleanupEndedWorktree, listOrphanBranches,
 } from '../station/workspace-git.mjs';
 
 const tmpDirs = [];
@@ -311,8 +311,9 @@ test('R3 isLocalConfigKeyAllowed 放行 tagopt 与 branch vscode-merge-base 且�
  * cleanupEndedWorktree（所有者裁定 2027-01-01）：票结后清 DSH worktree + agent/<name> 分支（目录+分支一起清）。
  * 用真实 bare 仓 + 真实 worktree 测，不 mock git。
  * 夹具：bare 主仓 + 主 worktree（main）+ 一个 DSH 风格 `<skill>-<ticket12>` worktree（分支 `agent/<name>`）。
- * 顺序：merge-base 门禁（只读）→ worktree remove → branch -d；五态：
+ * 顺序：merge-base 门禁（只读）→ worktree remove → branch -d（失败则回滚复建目录）；六态：
  * ① 干净+已合并 → 清 · ② 脏树 → skip（分支保留）· ③ 目录不存在 → 空 · ④ 分支未合并 → 都不动 · ⑤ worktree lock → skip（分支保留）
+ * ⑥ branch -d 被拒 → 回滚复建目录（原子）；复建也失败 → orphanBranches
  */
 describe('cleanupEndedWorktree', () => {
   const TICKET = 'abcdef1234567890abcdef1234567890';
@@ -377,12 +378,12 @@ describe('cleanupEndedWorktree', () => {
     // 放一个不匹配 ticket 后缀的目录，确保只按后缀精确命中
     fs.mkdirSync(path.join(workRoot, 'other-skill-000000000000'));
     const r = cleanupEndedWorktree(TICKET, { workRoot });
-    assert.deepEqual(r, { removed: [], skipped: [] });
+    assert.deepEqual(r, { removed: [], skipped: [], orphanBranches: [] });
     // workRoot 本身不存在也不抛
-    assert.deepEqual(cleanupEndedWorktree(TICKET, { workRoot: path.join(root, 'nope') }), { removed: [], skipped: [] });
+    assert.deepEqual(cleanupEndedWorktree(TICKET, { workRoot: path.join(root, 'nope') }), { removed: [], skipped: [], orphanBranches: [] });
     // 非法 ticketId 失败关闭
-    assert.deepEqual(cleanupEndedWorktree('', { workRoot }), { removed: [], skipped: [] });
-    assert.deepEqual(cleanupEndedWorktree(null, { workRoot }), { removed: [], skipped: [] });
+    assert.deepEqual(cleanupEndedWorktree('', { workRoot }), { removed: [], skipped: [], orphanBranches: [] });
+    assert.deepEqual(cleanupEndedWorktree(null, { workRoot }), { removed: [], skipped: [], orphanBranches: [] });
   });
 
   test('④ 干净但分支未合并（worktree 上有未合回主仓的 commit）→ skipped 含目录、目录与分支都在', () => {
@@ -415,5 +416,105 @@ describe('cleanupEndedWorktree', () => {
     assert.ok(logs.some((m) => m.includes('skip') && m.includes('dirty or locked')), 'log 应含 dirty or locked');
     // 收尾：解锁让 after() 的 rmSync 能清干净
     mustGit(mirror, ['worktree', 'unlock', dshDir]);
+  });
+
+  /** 让 `branch -d agent/<name>` 必拒：配一个**不含**该分支 tip 的上游（git 实测口径：已合入 HEAD 但未合入上游 → 拒）。
+   *  upstream 用 orphan 分支（与 main 无共同祖先），不动 main，保证 merge-base --is-ancestor <branch> HEAD 门禁仍放行。 */
+  function armUpstreamRefusal(mirror, root) {
+    const diverged = path.join(root, 'diverged');
+    fs.mkdirSync(diverged);
+    mustGit(diverged, ['init', '-q', '-b', 'tmp-main']);
+    mustGit(diverged, ['config', 'user.name', 'Test']);
+    mustGit(diverged, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(diverged, 'd.txt'), 'd\n');
+    mustGit(diverged, ['add', '.']);
+    mustGit(diverged, ['commit', '-qm', 'diverged']);
+    // 根提交即与 main 无共同祖先；push 成独立分支名 upstream-only
+    mustGit(diverged, ['push', '-q', mirror, 'HEAD:upstream-only']);
+    mustGit(mirror, ['config', `branch.${BRANCH}.remote`, '.']);
+    mustGit(mirror, ['config', `branch.${BRANCH}.merge`, 'refs/heads/upstream-only']);
+    // 预检：门禁放行（已合入 HEAD），但 branch -d 会拒
+    assert.equal(spawnSync('git', ['-C', mirror, 'merge-base', '--is-ancestor', BRANCH, 'HEAD']).status, 0, '夹具前提：分支须已合入 HEAD');
+  }
+
+  test('⑥ branch -d 被拒（分支配上游且未合入上游）→ 回滚复建目录、目录/登记/分支均在、orphanBranches 空、不抛', () => {
+    const { mirror, dshDir, root } = buildFixture('ws-rollback-');
+    armUpstreamRefusal(mirror, root);
+
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.deepEqual(r.orphanBranches, []);
+    assert.equal(fs.existsSync(dshDir), true, 'branch -d 失败后目录必须被复建');
+    assert.ok(fs.existsSync(path.join(dshDir, '.git')), '复建的必须是 git worktree 而非空目录');
+    assert.ok(mustGit(mirror, ['worktree', 'list']).includes(NAME), 'worktree 登记应恢复');
+    assert.ok(mustGit(mirror, ['branch', '--list', BRANCH]).includes(BRANCH), '分支必须保留');
+    assert.equal(mustGit(dshDir, ['branch', '--show-current']), BRANCH, '复建 worktree 须检出原分支');
+    assert.equal(mustGit(dshDir, ['rev-parse', 'HEAD']), mustGit(mirror, ['rev-parse', BRANCH]), '复建 HEAD 须等于分支 tip');
+    assert.ok(logs.some((m) => m.includes('restored')), 'log 应记 worktree restored');
+    assert.ok(!logs.some((m) => m.includes('ORPHAN')), '复建成功不得记 ORPHAN');
+  });
+
+  test('⑦ branch -d 被拒且回滚复建也失败 → orphanBranches 含分支名、目录不在、log 含 ORPHAN、不抛', () => {
+    const { mirror, dshDir, root } = buildFixture('ws-orphan-');
+    armUpstreamRefusal(mirror, root);
+    // 让回滚 `worktree add <dir> <branch>` 必败：worktree remove 后目录腾空，先放一个非空普通目录占位
+    // （git 遇已存在非空目录拒绝 add）。用 gitBin 包装脚本在 branch -d 返回非 0 后落占位；
+    // cleanup 以固定 CLEANUP_GIT_ENV 起子进程（不继承本进程 env），故真实 git 路径与占位路径直接写进脚本。
+    const realGitBin = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: '/usr/local/bin:/usr/bin:/bin' } }).stdout.trim();
+    assert.ok(realGitBin && path.isAbsolute(realGitBin) && fs.existsSync(realGitBin), `须能解析真实 git 绝对路径，得到 ${realGitBin}`);
+    const wrapper = path.join(root, 'git-wrap.sh');
+    fs.writeFileSync(wrapper, [
+      '#!/bin/sh',
+      'bd=0',
+      'case " $* " in *" branch -d "*) bd=1;; esac',
+      `"${realGitBin}" "$@"; rc=$?`,
+      `if [ "$bd" = 1 ] && [ $rc -ne 0 ] && [ ! -e "${dshDir}" ]; then mkdir -p "${dshDir}" && echo x > "${dshDir}/block.txt"; fi`,
+      'exit $rc',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, {
+      workRoot: path.dirname(dshDir),
+      gitBin: wrapper,
+      log: (m) => logs.push(m),
+    });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.deepEqual(r.orphanBranches, [BRANCH]);
+    assert.equal(fs.existsSync(path.join(dshDir, '.git')), false, '复建失败时目录不得是 worktree');
+    assert.ok(mustGit(mirror, ['branch', '--list', BRANCH]).includes(BRANCH), '孤儿分支仍在主仓');
+    assert.ok(!mustGit(mirror, ['worktree', 'list']).includes(NAME), 'worktree 登记应已清除');
+    assert.ok(logs.some((m) => m.includes(`ORPHAN ${BRANCH}`)), 'log 应记 ORPHAN <branch>');
+  });
+
+  test('⑧ listOrphanBranches：无 worktree 的 agent/* 为孤儿；有 worktree 的不是；同前缀非 agent/ 分支不算；失败关闭为空', () => {
+    const { mirror, dshDir, root } = buildFixture('ws-list-');
+    // 夹具里 agent/<name> 有 worktree → 非孤儿
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror }), []);
+    // 造一个无 worktree 的 agent/x
+    mustGit(mirror, ['branch', 'agent/x', 'main']);
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror }), ['agent/x']);
+    // 同前缀但非 agent/ 精确前缀（for-each-ref refs/heads/agent 会连带 agent-deep）：不得计入
+    mustGit(mirror, ['branch', 'agent-deep/z', 'main']);
+    mustGit(mirror, ['branch', 'agent/deep/y', 'main']);
+    const r2 = listOrphanBranches({ mainGitDir: mirror });
+    assert.deepEqual(r2, ['agent/deep/y', 'agent/x']);
+    assert.ok(!r2.includes('agent-deep/z'));
+    // 排序稳定
+    mustGit(mirror, ['branch', '-D', 'agent/deep/y']);
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror }), ['agent/x']);
+    // 把 agent/x 检出成 worktree → 不再是孤儿
+    const wt2 = path.join(root, 'wt2');
+    mustGit(root, ['-C', mirror, 'worktree', 'add', wt2, 'agent/x']);
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror }), []);
+    // 失败关闭：不存在的主仓 / 非法入参 / 坏 gitBin → []，不抛
+    assert.deepEqual(listOrphanBranches({ mainGitDir: path.join(root, 'nope.git') }), []);
+    assert.deepEqual(listOrphanBranches({ mainGitDir: '' }), []);
+    assert.deepEqual(listOrphanBranches({}), []);
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror, gitBin: path.join(root, 'no-git-here') }), []);
+    // 主仓路径本身不动 dshDir 的 worktree（夹具一致性）
+    assert.ok(fs.existsSync(dshDir));
   });
 });
