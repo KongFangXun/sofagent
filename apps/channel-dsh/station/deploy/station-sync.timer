@@ -1,0 +1,12 @@
+[Unit]
+Description=Run station-sync every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+# 错过（关机/网络断）后只补跑一次，不堆积
+Persistent=false
+RandomizedDelaySec=20
+
+[Install]
+WantedBy=timers.target

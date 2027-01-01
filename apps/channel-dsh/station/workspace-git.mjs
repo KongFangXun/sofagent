@@ -311,6 +311,77 @@ export function prepareWorkspace(opts = {}) {
   }
 }
 
+const CLEANUP_GIT_ENV = Object.freeze({
+  PATH: '/usr/local/bin:/usr/bin:/bin',
+  HOME: '/tmp',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: '',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+});
+
+/**
+ * 票结后清理 DSH worktree（DECISIONS 0232 §一：20 个 worktree 票 ended 后无清理逻辑）。
+ * Post-ticket cleanup of DSH worktrees under `workRoot`, named `<skill>-<ticketId 前 12 位>`.
+ *
+ * 设计要点 / Design:
+ *   - 只做 `git worktree remove`，**绝不加强制参数**：脏树/被锁 → rc≠0 → 记 skip，不抛、不 rmSync 目录。
+ *   - **不删分支**（`agent/<name>` 留给 DSH 自己清，它可能还要引用）。
+ *   - mirror 取法：`git -C <dir> rev-parse --git-common-dir` → realpath，即 worktree 所属主仓的 git 目录
+ *     （bare 仓是 `mirror.git` 本身、非 bare 是 `<main>/.git`），直接作 `git -C` 目标；不取父目录——bare 场景取父目录会落到仓库外。
+ *   - 尽力而为：任何一步失败只 log，绝不抛；返回 `{ removed, skipped }` 供调用方观测。
+ */
+export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gitBin = 'git', log = () => {} } = {}) {
+  const removed = [];
+  const skipped = [];
+  const suffix = typeof ticketId === 'string' && ticketId ? '-' + ticketId.slice(0, 12) : null;
+  if (!suffix || typeof workRoot !== 'string' || !workRoot) return { removed, skipped };
+
+  let entries;
+  try {
+    entries = fs.readdirSync(workRoot, { withFileTypes: true });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { removed, skipped };
+    log(`worktree-cleanup: skip read ${workRoot} (${e?.code || e?.message || 'error'})`);
+    return { removed, skipped };
+  }
+
+  const run = (args) => {
+    const r = spawnSync(gitBin, [...GIT_SAFE_SPAWN_PREFIX, ...args], {
+      shell: false, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', env: CLEANUP_GIT_ENV,
+    });
+    return { status: r && typeof r.status === 'number' ? r.status : -1, stdout: String(r?.stdout ?? ''), stderr: String(r?.stderr ?? '') };
+  };
+
+  for (const ent of entries) {
+    if (!ent.isDirectory() || !ent.name.endsWith(suffix)) continue;
+    const dir = path.join(workRoot, ent.name);
+    // macOS /var → /private/var 等符号链接场景：git 按规范化路径登记 worktree，先 realpath 再 remove
+    let realDir = null;
+    try { realDir = fs.realpathSync(dir); } catch { realDir = null; }
+    if (!realDir) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (realpath failed)`); continue; }
+    // 找 mirror：worktree 的 git-common-dir 是绝对路径或相对 worktree 的路径，realpath 后直接作 -C 目标
+    const common = run(['-C', realDir, 'rev-parse', '--git-common-dir']);
+    const commonPath = common.status === 0 ? common.stdout.trim() : '';
+    if (!commonPath) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (no git-common-dir)`); continue; }
+    let mirror = null;
+    try { mirror = fs.realpathSync(path.resolve(realDir, commonPath)); } catch { mirror = null; }
+    if (!mirror) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (mirror resolve failed)`); continue; }
+
+    const rm = run(['-C', mirror, 'worktree', 'remove', realDir]);
+    if (rm.status === 0) {
+      removed.push(dir);
+      log(`worktree-cleanup: removed ${ent.name}`);
+    } else {
+      // 脏树 / locked / 其他：不 force，不手动删目录，只记 skip
+      skipped.push(dir);
+      const why = /dirty|modified|untracked|contain/iu.test(rm.stderr) ? 'dirty' : (rm.status === -1 ? 'timeout or spawn error' : `rc=${rm.status}`);
+      log(`worktree-cleanup: skip ${ent.name} (dirty or locked) [${why}]`);
+    }
+  }
+  return { removed, skipped };
+}
+
 const CLI_FLAG_MAP = {
   '--mirror-root': 'mirrorRoot',
   '--owner': 'owner',

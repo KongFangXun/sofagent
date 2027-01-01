@@ -36,6 +36,7 @@ import {
 } from '../station/gate-v2.mjs';
 import {
   readRepoBindings, resolveTargetRepo, branchForName, DEFAULT_GITHUB_OWNER, GIT_SAFE_SPAWN_PREFIX,
+  cleanupEndedWorktree,
 } from '../station/workspace-git.mjs';
 import { publishPullRequest } from '../station/pr-loop.mjs';
 import {
@@ -2297,6 +2298,8 @@ export async function syncTicket(ticket, deps = {}) {
         }
         rec.step = isStop ? 'cancelled' : 'history_done';
         persistRec(st, cfg, ticket.id, rec, deps);
+        // 票结自动清 DSH worktree（0232 §一）：不 await、不阻断主流程；脏树由 cleanup 内部记 skip
+        try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: rec.step, mode: 'history', object_ref: product.objectRef };
       }
 

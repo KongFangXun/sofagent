@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SOFA_REPOS, DEFAULT_GITHUB_OWNER, validateOwner, branchForName, validateBranchName,
   resolveTargetRepo, readRepoBindings, prepareWorkspace, isLocalConfigKeyAllowed,
+  cleanupEndedWorktree,
 } from '../station/workspace-git.mjs';
 
 const tmpDirs = [];
@@ -304,4 +305,78 @@ test('R3 isLocalConfigKeyAllowed 放行 tagopt 与 branch vscode-merge-base 且�
   for (const bad of ['include.path', 'includeif.gitdir:/x.path', 'extensions.objectformat', 'remote.origin.promisor', 'partialclonefilter', 'http.extraheader', 'url.x.insteadof']) {
     assert.equal(isLocalConfigKeyAllowed(bad), false, `${bad} 必须继续拒绝`);
   }
+});
+
+/**
+ * cleanupEndedWorktree（DECISIONS 0232 §一）：票结后清 DSH worktree。
+ * 用真实 bare 仓 + 真实 worktree 测，不 mock git；只验三态：干净清 / 脏跳过 / 不存在。
+ * 夹具：bare 主仓 + 主 worktree（main）+ 一个 DSH 风格 `<skill>-<ticket12>` worktree。
+ */
+describe('cleanupEndedWorktree', () => {
+  const TICKET = 'abcdef1234567890abcdef1234567890';
+  const SHORT = TICKET.slice(0, 12);
+  const NAME = 'dsh-skill-' + SHORT;
+
+  function buildFixture(prefix) {
+    const root = mkTmp(prefix);
+    const mirror = path.join(root, 'mirror.git');
+    mustGit(root, ['init', '--bare', mirror]);
+    mustGit(root, ['-C', mirror, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
+    const seed = path.join(root, 'seed');
+    fs.mkdirSync(seed);
+    mustGit(seed, ['init', '-b', 'main']);
+    mustGit(seed, ['config', 'user.name', 'Test']);
+    mustGit(seed, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
+    mustGit(seed, ['add', '.']);
+    mustGit(seed, ['commit', '-qm', 'init']);
+    mustGit(seed, ['push', '-q', mirror, 'main:main']);
+    const mainWt = path.join(root, 'main-wt');
+    mustGit(root, ['-C', mirror, 'worktree', 'add', mainWt, 'main']);
+    const workRoot = path.join(root, 'work');
+    fs.mkdirSync(workRoot);
+    const dshDir = path.join(workRoot, NAME);
+    mustGit(root, ['-C', mirror, 'worktree', 'add', '-b', 'agent/' + NAME, dshDir, 'main']);
+    return { root, mirror, mainWt, workRoot, dshDir };
+  }
+
+  test('① ended 票目录存在且干净 → removed 含该目录，worktree 登记随之消失，分支保留', () => {
+    const { mirror, dshDir } = buildFixture('ws-clean-');
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, [dshDir]);
+    assert.deepEqual(r.skipped, []);
+    assert.equal(fs.existsSync(dshDir), false, 'worktree 目录应被 git 移除');
+    const list = mustGit(mirror, ['worktree', 'list']);
+    assert.ok(!list.includes(NAME), 'worktree 登记应已清除');
+    assert.ok(mustGit(mirror, ['branch', '--list', 'agent/' + NAME]).includes('agent/' + NAME), '不删分支');
+    assert.ok(logs.some((m) => m.includes('removed')), 'log 应记 removed');
+  });
+
+  test('② 目录有未跟踪文件 → skipped 含该目录、removed 空、目录与登记均在、不抛', () => {
+    const { mirror, dshDir } = buildFixture('ws-dirty-');
+    fs.writeFileSync(path.join(dshDir, 'untracked.txt'), 'x\n');
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.equal(fs.existsSync(dshDir), true, '脏树目录不得被删');
+    assert.ok(mustGit(mirror, ['worktree', 'list']).includes(NAME), 'worktree 登记应仍在');
+    assert.ok(logs.some((m) => m.includes('skip') && m.includes('dirty or locked')), 'log 应记 skip dirty or locked');
+  });
+
+  test('③ 目录不存在 → 两数组皆空、不抛、不调 git remove', () => {
+    const root = mkTmp('ws-none-');
+    const workRoot = path.join(root, 'work');
+    fs.mkdirSync(workRoot);
+    // 放一个不匹配 ticket 后缀的目录，确保只按后缀精确命中
+    fs.mkdirSync(path.join(workRoot, 'other-skill-000000000000'));
+    const r = cleanupEndedWorktree(TICKET, { workRoot });
+    assert.deepEqual(r, { removed: [], skipped: [] });
+    // workRoot 本身不存在也不抛
+    assert.deepEqual(cleanupEndedWorktree(TICKET, { workRoot: path.join(root, 'nope') }), { removed: [], skipped: [] });
+    // 非法 ticketId 失败关闭
+    assert.deepEqual(cleanupEndedWorktree('', { workRoot }), { removed: [], skipped: [] });
+    assert.deepEqual(cleanupEndedWorktree(null, { workRoot }), { removed: [], skipped: [] });
+  });
 });

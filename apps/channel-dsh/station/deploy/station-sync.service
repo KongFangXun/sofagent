@@ -1,0 +1,12 @@
+[Unit]
+Description=Station sync - follow GitHub origin/main for /opt/sofagent (plan B: GitHub is single source of truth)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/station/station-sync.sh apply
+# 门禁最坏 5 分钟 + 重启；给 8 分钟硬上限
+TimeoutStartSec=480
+# 失败不影响下一次 timer 触发；告警由脚本自己发
+SuccessExitStatus=0 2
