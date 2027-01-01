@@ -23,7 +23,8 @@ const VERSION = '0.1.0'
 const KNOWN_FLAGS = ['--root', '--selftest', '--version', '--help']
 
 /** 顶层目录职责表（AGENTS.md §3 硬线 4「顶层目录只有 …」）。 */
-const IGNORED_TOP = new Set(['.git', '.github', '.sofagent', '.workbuddy', '.fdeing', '.seal'])
+// CI 检出的邻仓目录（actions/checkout 的 path: 落在本仓工作树内）不是本仓目录，与 selfcheck.yml「目录有职责」步的 -not -path 同口径排除
+const IGNORED_TOP = new Set(['.git', '.github', '.sofagent', '.workbuddy', '.fdeing', '.seal', 'sofagent-seal', 'sofagent-fdeing', 'sofagent-s1a'])
 
 function readLines(root, rel) {
   const p = join(root, rel)
