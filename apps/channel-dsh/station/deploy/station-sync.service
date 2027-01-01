@@ -5,7 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/station/station-sync.sh apply
+# 自举：脚本随 main 下发，timer 调仓内路径。
+# 生产 /etc/systemd/system/station-sync.service 是本文件的拷贝；
+# 首次切换由 station-bootstrap.sh（或手工 cp）落位，之后本文件随 git pull 更新，
+# 改动 ExecStart 需重新 cp + daemon-reload 才生效（systemd 不读仓内文件）。
+ExecStart=/opt/sofagent/apps/channel-dsh/station/deploy/station-sync.sh apply
 # 门禁最坏 5 分钟 + 重启；给 8 分钟硬上限
 TimeoutStartSec=480
 # 失败不影响下一次 timer 触发；告警由脚本自己发
