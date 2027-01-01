@@ -8,7 +8,7 @@
   <false/>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/node</string>
+    <string>__NODE_BIN__</string>
     <string>__COLLECTOR_DIR__/code/daemon.mjs</string>
     <string>push</string>
     <string>--config</string>
@@ -17,9 +17,9 @@
   <key>WorkingDirectory</key>
   <string>__COLLECTOR_DIR__</string>
   <key>StandardOutPath</key>
-  <string>__COLLECTOR_DIR__/staging/daemon.out.log</string>
+  <string>__COLLECTOR_DIR__/logs/context-collector.push.out.log</string>
   <key>StandardErrorPath</key>
-  <string>__COLLECTOR_DIR__/staging/daemon.err.log</string>
+  <string>__COLLECTOR_DIR__/logs/context-collector.push.err.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>CONTEXT_INGEST_TOKEN</key>

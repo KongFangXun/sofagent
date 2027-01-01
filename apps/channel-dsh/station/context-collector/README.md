@@ -47,7 +47,8 @@
 
 2. 单次补推（旧 outbox 队列）：`node daemon.mjs --once --config <cfg.json>`。
 3. 显式推送某会话：先 dry-run 预览条目与 digest，再凭 consentToken 真推（见第 4 节）。
-4. 测试：仓根跑 `node --test apps/channel-dsh/test/collector-consent.test.mjs`（只用临时伪造文件）。
+4. 测试：仓根跑 `node --test apps/channel-dsh/test/collector-consent.test.mjs` 与
+   `node --test apps/channel-dsh/test/context-collector.test.mjs`（临时伪造文件，不触网络/生产）。
 
 ## 4. 采集授权流程（consent 四要件）
 
@@ -73,11 +74,18 @@
 - 路由：`GET /healthz` 免鉴权；`/v1/context/ingest`（POST）与 `/v1/context/stats`（GET）须带有效 Bearer。
 - 字段口径：`meta.role` 只取 `user/assistant/system/tool/memory/unknown`；详情行恒为 `pending_review`，不写 `verified/`。
 - 人审：`review.mjs list --limit 20`；`approve --batch <hash> --reviewer boss` 才写 verified 件；`reject` 只置 `rejected`。
+- `delete --id <16hex> --reviewer <name>`：追加 verified 墓碑并原位标记 `deleted:true`，不物理删行（原子 rename）。
 - 铁律：下游经验检索只能消费 approve 后的 `verified/` 数据，绝不直接读取 `pending_review` 原始收件箱。
 
 ## 7. launchd 模板安装（Mac 端手工）
 
 - `StationContextCollector.plist`：无 `KeepAlive`、`RunAtLoad=false`。
 - `ProgramArguments` 恰 5 项：`[node, <collector>/code/daemon.mjs, push, --config, <collector>/config.json]`。
-- 占位符 `__COLLECTOR_DIR__` / `__CONTEXT_INGEST_TOKEN__` 安装时替换；复制到 `~/Library/LaunchAgents/` 后 `launchctl bootstrap`。
+- 占位符安装时替换：`__NODE_BIN__`（本机 node 可执行文件绝对路径，模板不写死 `/usr/bin/node`）、
+  `__COLLECTOR_DIR__`、`__CONTEXT_INGEST_TOKEN__`；复制到 `~/Library/LaunchAgents/` 后 `launchctl bootstrap`。
+- 日志落在 `<collector>/logs/context-collector.push.{out,err}.log`，与本机其余三件 label 的 `logs/` 口径一致；
+  `staging/` 只放采集队列状态（inbox/outbox/outbox-sent/done/cursors），不放诊断日志。
+- 形态口径：该 label 仅作注册入口，`ProgramArguments` 不带 `--session` / `--consent`；kickstart 不携带会话上下文，
+  真正的推送由 skill/CLI 直接调 `daemon.mjs push --session <id> --consent <token>`（见第 4 节）。
+  若要 launchd 直驱会话推送，须另立设计（会话/凭证透传），不在本模板范围。
 - 本模板是 Mac 端手工步骤，不进 `install.sh`（服务器脚本）；旧常驻 plist 的回收备份见发布计划。
