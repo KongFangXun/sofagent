@@ -70,6 +70,3 @@ Names and scope: [`FAMILY.md`](FAMILY.md).
   Skill: [skill/sofagent/SKILL.md](skill/sofagent/SKILL.md); templates: [templates/README.md](templates/README.md).
 
 MITNC-1.1 licensed (source-available, not OSI open source); see `LICENSE` and `PATENTS`.
-
-<!-- sync-probe: 2027-01-01T18:25:21Z -->
-<!-- probe: verify station-sync restarts all three services (console+bridge+forward). Safe to revert. -->
