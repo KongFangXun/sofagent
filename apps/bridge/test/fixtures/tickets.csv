@@ -1,0 +1,21 @@
+ticket_id,category,priority,assigned_agent_id,category_mismatch,is_reopened,closed_at
+847201,Account Access,P4,212,False,False,2025-05-14 08:19:29.131285834
+847202,API Integrations,P3,214,False,False,2026-01-23 03:25:44.030910660
+847203,Account Access,P1,213,False,False,2025-08-31 00:34:49.493152040
+847204,API Integrations,P3,201,False,True,2026-03-07 11:11:38.026524277
+847205,Account Access,P1,212,False,False,2025-11-18 08:42:33.476737625
+847206,Payments & Checkout,P4,207,False,True,2026-06-10 03:11:48.418105219
+847207,Payments & Checkout,P3,207,False,True,2026-05-19 20:56:45.727755142
+847208,Payments & Checkout,P3,215,False,False,2026-05-12 02:02:07.566870954
+847209,Fulfilment & Logistics,P3,206,False,False,2025-06-22 03:43:35.061511154
+847210,Fulfilment & Logistics,P3,208,False,False,2025-05-01 07:09:56.023969623
+847211,Payments & Checkout,P3,215,False,False,2025-10-18 10:24:25.584892378
+847212,Notifications,P4,218,False,False,2025-11-07 20:47:49.062719576
+847213,Notifications,P3,220,False,False,2025-03-18 23:48:43.144495010
+847214,Notifications,P3,220,False,False,2025-11-05 00:38:02.645675301
+847215,API Integrations,P3,205,False,True,2025-02-01 14:24:24.261472935
+847216,Fulfilment & Logistics,P3,206,False,False,2025-08-23 21:45:45.042515036
+847217,Payments & Checkout,P3,204,False,False,2025-09-24 06:56:58.236257742
+847218,Fulfilment & Logistics,P1,208,False,False,2025-11-01 06:38:16.571005347
+847219,Account Access,P3,216,True,True,2025-08-07 19:42:22.676163599
+847220,API Integrations,P3,213,True,True,2025-12-28 15:05:23.848940905

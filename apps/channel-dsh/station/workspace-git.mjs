@@ -1,0 +1,368 @@
+#!/usr/bin/env node
+/**
+ * workspace-git.mjs · 目标仓解析 + 独立裸镜像 fetch + 独立 worktree 与 bot/<name> 分支准备
+ * 既可被桥以编程方式调用（可注入 execImpl/sleepImpl/localRemoteRoot），也可作 DSH executor.prepare CLI。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const require = createRequire(import.meta.url);
+
+export const SOFA_REPOS = Object.freeze([
+  'sofagent', 'sofagent-s1a', 'sofagent-seal', 'sofagent-s1m', 'sofagent-ratchet', 'sofagent-fdeing',
+]);
+export const DEFAULT_GITHUB_OWNER = 'KongFangXun';
+
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const TICKET_RE = /^[A-Za-z0-9_-]+$/;
+
+export function validateOwner(owner) {
+  return typeof owner === 'string' && OWNER_RE.test(owner) && !owner.endsWith('-');
+}
+
+export function branchForName(name) {
+  if (
+    typeof name !== 'string'
+    || !NAME_RE.test(name)
+    || name.includes('..')
+    || name.includes('@{')
+    || name.endsWith('.')
+    || name.endsWith('.lock')
+    || name.includes('/')
+  ) {
+    throw new Error('非法执行名称，无法生成 bot/<name> 分支');
+  }
+  return 'bot/' + name;
+}
+
+export function validateBranchName(branch) {
+  if (typeof branch !== 'string' || !branch.startsWith('bot/') || branch.length > 90) return false;
+  try {
+    return branchForName(branch.slice(4)) === branch;
+  } catch {
+    return false;
+  }
+}
+
+const SHORT_TAG_MAP = {
+  s1a: 'sofagent-s1a',
+  seal: 'sofagent-seal',
+  s1m: 'sofagent-s1m',
+  ratchet: 'sofagent-ratchet',
+  fdeing: 'sofagent-fdeing',
+  sofagent: 'sofagent',
+  主仓: 'sofagent',
+};
+
+export function resolveTargetRepo({ title = '', bindingRepo = null } = {}) {
+  if (bindingRepo !== null && bindingRepo !== undefined) {
+    if (typeof bindingRepo !== 'string' || !SOFA_REPOS.includes(bindingRepo)) {
+      return { ok: false, code: 'REPO_TARGET_INVALID', reason: '绑定目标仓不在六仓集合内' };
+    }
+    return { ok: true, repo: bindingRepo, source: 'binding' };
+  }
+  const t = typeof title === 'string' ? title : '';
+  const repos = new Set();
+  const fullRe = /\[(repo|仓)[:：]\s*([^\]\s]+)\s*\]/giu;
+  let m;
+  while ((m = fullRe.exec(t)) !== null) {
+    const tagKind = m[1].toLowerCase();
+    const val = m[2];
+    let mapped = null;
+    if (SOFA_REPOS.includes(val)) mapped = val;
+    else if (tagKind === '仓') mapped = SHORT_TAG_MAP[val.toLowerCase()] || null;
+    if (!mapped) {
+      return { ok: false, code: 'REPO_TARGET_INVALID', reason: '未知目标仓标签' };
+    }
+    repos.add(mapped);
+  }
+  const shortRe = /\[(s1a|seal|s1m|ratchet|fdeing|sofagent|主仓)\]/giu;
+  while ((m = shortRe.exec(t)) !== null) {
+    const mapped = SHORT_TAG_MAP[m[1].toLowerCase()] || SHORT_TAG_MAP[m[1]];
+    if (mapped) repos.add(mapped);
+  }
+  if (repos.size > 1) return { ok: false, code: 'REPO_TARGET_INVALID', reason: '目标仓标签冲突' };
+  if (repos.size === 1) return { ok: true, repo: [...repos][0], source: 'title_tag' };
+  return { ok: true, repo: 'sofagent', source: 'default_main' };
+}
+
+export function readRepoBindings(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return {};
+    throw e;
+  }
+  const j = JSON.parse(raw);
+  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('仓绑定文件须为 JSON 对象');
+  for (const [k, v] of Object.entries(j)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(k) || typeof v !== 'string' || !SOFA_REPOS.includes(v)) {
+      throw new Error('仓绑定文件含非法 key 或非六仓仓名');
+    }
+  }
+  return j;
+}
+
+const FORBIDDEN_PREPARE_ROOTS = new Set(['/', '/etc', '/opt', '/root', '/var']);
+
+const LOCAL_CONFIG_KEY_WHITELIST = new Set([
+  'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates',
+  'core.symlinks', 'core.ignorecase', 'core.precomposeunicode', 'core.sparsecheckout',
+  'core.sparsecheckoutcone', 'remote.origin.url', 'remote.origin.fetch',
+  'user.name', 'user.email', 'user.useconfigonly', 'remote.origin.tagopt',
+]);
+
+/** 本地 git config 键闭集白名单（include.path、extensions、url 改写、credential 等白名单外一律拒） */
+export function isLocalConfigKeyAllowed(key) {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return true;
+  return LOCAL_CONFIG_KEY_WHITELIST.has(k)
+    || /^branch\..+\.(remote|merge)$/.test(k)
+    || /^branch\..+\.vscode-merge-base$/.test(k);
+}
+
+/** 所有 git 子进程统一的防钩子与防 fsmonitor 参数前缀 */
+export const GIT_SAFE_SPAWN_PREFIX = Object.freeze(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']);
+
+/**
+ * 同步准备 worktree（可直接作 DSH prepare 调用或编程式调用）。
+ */
+export function prepareWorkspace(opts = {}) {
+  const env = opts.env || process.env;
+  const owner = opts.owner === undefined ? DEFAULT_GITHUB_OWNER : opts.owner;
+  if (!validateOwner(owner)) throw new Error('非法 GitHub owner');
+  const mirrorRootOpt = opts.mirrorRoot || '/srv/sofa-mirrors';
+  if (typeof mirrorRootOpt !== 'string' || !path.isAbsolute(mirrorRootOpt)) throw new Error('mirrorRoot 须为绝对路径');
+  const mirrorRoot = path.resolve(mirrorRootOpt);
+  if (FORBIDDEN_PREPARE_ROOTS.has(mirrorRoot)) throw new Error('mirrorRoot 指向系统关键目录，拒绝使用');
+
+  const dirRaw = env.DSH_SUPERAGENT_DIR;
+  const name = env.DSH_SUPERAGENT_NAME;
+  const ticketId = env.DSH_SUPERAGENT_TICKET;
+  if (typeof dirRaw !== 'string' || !dirRaw || typeof name !== 'string' || !name || typeof ticketId !== 'string' || !ticketId) {
+    throw new Error('缺少 DSH_SUPERAGENT_DIR/NAME/TICKET 环境变量');
+  }
+  if (!TICKET_RE.test(ticketId)) throw new Error('DSH_SUPERAGENT_TICKET 非法');
+  if (!path.isAbsolute(dirRaw) || path.basename(path.resolve(dirRaw)) !== name) {
+    throw new Error('DSH_SUPERAGENT_DIR 必须是以 DSH_SUPERAGENT_NAME 为末段的绝对路径');
+  }
+  const branch = branchForName(name);
+  const dir = path.resolve(dirRaw);
+
+  const localRemoteRoot = opts.localRemoteRoot ?? null;
+  if (localRemoteRoot !== null) {
+    if (typeof localRemoteRoot !== 'string' || !fs.existsSync(localRemoteRoot) || !fs.statSync(localRemoteRoot).isDirectory()) {
+      throw new Error('localRemoteRoot 必须是存在的目录');
+    }
+  }
+
+  let bindings = {};
+  if (typeof opts.bindingsPath === 'string' && opts.bindingsPath) bindings = readRepoBindings(opts.bindingsPath);
+  const bindingRepo = bindings && Object.prototype.hasOwnProperty.call(bindings, ticketId) ? bindings[ticketId] : null;
+
+  let title = '';
+  if (typeof opts.title === 'string') {
+    title = opts.title;
+  } else if (opts.dshDb !== null && opts.dshDb !== undefined) {
+    const dshDb = opts.dshDb;
+    if (typeof dshDb !== 'string' || !path.isAbsolute(dshDb) || !fs.existsSync(dshDb) || !fs.statSync(dshDb).isFile()) {
+      throw new Error('dshDb 必须是存在的绝对路径 sqlite 文件');
+    }
+    const db = (() => {
+      const { DatabaseSync } = require('node:sqlite');
+      return new DatabaseSync(dshDb, { readOnly: true });
+    })();
+    try {
+      const rows = db.prepare('SELECT value FROM ticket').all();
+      for (const r of rows) {
+        try {
+          const j = JSON.parse(r.value);
+          if (j && j.id === ticketId) {
+            title = typeof j.title === 'string' ? j.title : '';
+            break;
+          }
+        } catch { /* 单条坏 JSON 跳过 */ }
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  const target = resolveTargetRepo({ title, bindingRepo });
+  if (!target.ok) {
+    const err = new Error(target.reason || '目标仓解析失败');
+    err.code = target.code || 'REPO_TARGET_INVALID';
+    throw err;
+  }
+  const repo = target.repo;
+  const remoteUrl = localRemoteRoot ? path.join(localRemoteRoot, repo + '.git') : `https://github.com/${owner}/${repo}.git`;
+
+  const childEnv = {
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    HOME: opts.homeDir || '/tmp',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ASKPASS: '',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  const execImpl = typeof opts.execImpl === 'function' ? opts.execImpl : null;
+  const runGit = (args, timeoutMs = 45000) => {
+    const o = {
+      cwd: undefined, shell: false, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL',
+      maxBuffer: 8 * 1024 * 1024, env: childEnv,
+    };
+    const safeArgs = [...GIT_SAFE_SPAWN_PREFIX, ...args];
+    const r = execImpl ? execImpl('git', safeArgs, o) : spawnSync('git', safeArgs, o);
+    return {
+      status: r && typeof r.status === 'number' ? r.status : -1,
+      stdout: String(r?.stdout ?? ''),
+      stderr: String(r?.stderr ?? ''),
+      error: r?.error || null,
+      signal: r?.signal || null,
+    };
+  };
+  const mustGit = (args, label) => {
+    const r = runGit(args);
+    if (r.status !== 0 || r.error || r.signal) throw new Error(`${label} 失败 (rc=${r.status})`);
+    return r;
+  };
+
+  const sleepImpl = typeof opts.sleepImpl === 'function'
+    ? opts.sleepImpl
+    : (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+  const baseRefPrefix = typeof opts.baseRefPrefix === 'string' && /^refs\/[A-Za-z0-9/_-]+$/.test(opts.baseRefPrefix) && !opts.baseRefPrefix.includes('..')
+    ? opts.baseRefPrefix
+    : 'refs/dsh-superagent';
+  const baseRef = `${baseRefPrefix}/${ticketId}`;
+  const prHead = env.DSH_SUPERAGENT_GITHUB_PR_HEAD || '';
+  const fetchRef = /^refs\/pull\/\d{1,10}\/head$/.test(prHead) ? prHead : 'HEAD';
+  const mirror = path.join(mirrorRoot, repo + '.git');
+
+  const botLogin = typeof opts.botLogin === 'string' && opts.botLogin ? opts.botLogin : 'station-bot';
+  const botEmail = typeof opts.botEmail === 'string' && opts.botEmail ? opts.botEmail : 'bot@users.noreply.github.com';
+  const metaDir = typeof opts.metaDir === 'string' && opts.metaDir ? opts.metaDir : null;
+
+  const oldUmask = process.umask(0o022);
+  let worktreeAdded = false;
+  try {
+    if (!fs.existsSync(path.join(mirror, 'HEAD'))) {
+      fs.mkdirSync(mirrorRoot, { recursive: true, mode: 0o755 });
+      mustGit(['init', '--bare', mirror], 'git init --bare');
+    }
+
+    const fetchArgs = [
+      '-C', mirror, '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20',
+      'fetch', '--no-tags', remoteUrl, `+${fetchRef}:${baseRef}`,
+    ];
+    let fetched = false;
+    let lastFetchErr = '';
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const r = runGit(fetchArgs, 45000);
+      if (r.status === 0 && !r.error && !r.signal) {
+        fetched = true;
+        break;
+      }
+      lastFetchErr = String(r.stderr || r.error?.message || '').replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160);
+      if (attempt < 5) sleepImpl(attempt * 3 * 1000);
+    }
+    if (!fetched) throw new Error('git fetch 连续 5 次失败: ' + lastFetchErr);
+
+    const refCheck = runGit(['-C', mirror, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], 10000);
+    if (refCheck.status === 0) throw new Error(`分支已存在，拒绝附着或强制重置：${branch}`);
+
+    mustGit(['-C', mirror, 'worktree', 'add', '-b', branch, dir, baseRef], 'git worktree add');
+    worktreeAdded = true;
+
+    mustGit(['-C', dir, 'config', 'user.name', botLogin], 'git config user.name');
+    mustGit(['-C', dir, 'config', 'user.email', botEmail], 'git config user.email');
+    const cfgList = mustGit(['-C', dir, 'config', '--local', '--no-includes', '--name-only', '--list'], 'git config --local --list');
+    for (const key of cfgList.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
+      if (!isLocalConfigKeyAllowed(key)) throw new Error(`worktree local git config 含白名单外键：${key}`);
+    }
+
+    const headR = mustGit(['-C', dir, 'rev-parse', 'HEAD'], 'git rev-parse HEAD');
+    const baseSha = headR.stdout.trim();
+    if (!/^[0-9a-f]{40}$/iu.test(baseSha)) throw new Error('worktree HEAD 非 40 位 commit sha');
+
+    if (metaDir) {
+      fs.mkdirSync(metaDir, { recursive: true, mode: 0o755 });
+      const meta = { ticketId, repo, branch, dir, baseRef, baseSha, mirror, preparedAt: new Date().toISOString() };
+      const targetFile = path.join(metaDir, `${ticketId}.json`);
+      const tmpFile = path.join(metaDir, `.${ticketId}.${process.pid}.tmp`);
+      fs.writeFileSync(tmpFile, JSON.stringify(meta, null, 2), { mode: 0o644 });
+      fs.renameSync(tmpFile, targetFile);
+    }
+
+    return { ok: true, repo, dir, branch, baseRef, baseSha, mirror };
+  } catch (e) {
+    if (worktreeAdded) {
+      // 只用 git worktree remove 清理本轮新建的 worktree 对象（不加 --force、绝不 rmSync 目录）
+      try { runGit(['-C', mirror, 'worktree', 'remove', dir], 30000); } catch { /* 清理尽力而为，不覆盖原错误 */ }
+    }
+    throw e;
+  } finally {
+    process.umask(oldUmask);
+  }
+}
+
+const CLI_FLAG_MAP = {
+  '--mirror-root': 'mirrorRoot',
+  '--owner': 'owner',
+  '--dsh-db': 'dshDb',
+  '--bindings': 'bindingsPath',
+  '--meta-dir': 'metaDir',
+  '--bot-login': 'botLogin',
+  '--bot-email': 'botEmail',
+};
+
+function isMainModule() {
+  try {
+    if (!process.argv[1]) return false;
+    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  const argv = process.argv.slice(2);
+  if (argv[0] !== 'prepare') {
+    process.stderr.write('{"ok":false,"code":"USAGE","error":"子命令仅允许 prepare"}\n');
+    process.exitCode = 64;
+  } else {
+    const opts = {};
+    let cliError = '';
+    for (let i = 1; i < argv.length; i += 2) {
+      const k = argv[i];
+      const v = argv[i + 1];
+      if (!k.startsWith('--') || k.includes('=') || !Object.prototype.hasOwnProperty.call(CLI_FLAG_MAP, k) || v === undefined || v.startsWith('--')) {
+        cliError = '未知旗标或旗标格式非法';
+        break;
+      }
+      opts[CLI_FLAG_MAP[k]] = v;
+    }
+    if (cliError) {
+      process.stderr.write(JSON.stringify({ ok: false, code: 'USAGE', error: cliError }) + '\n');
+      process.exitCode = 64;
+    } else {
+      try {
+        const res = prepareWorkspace(opts);
+        process.stdout.write(JSON.stringify(res) + '\n');
+      } catch (e) {
+        const msg = String(e?.message || 'prepare failed')
+          .replace(/[\x00-\x1f\x7f]/g, ' ')
+          .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED]')
+          .slice(0, 240);
+        process.stderr.write(JSON.stringify({ ok: false, code: 'PREPARE_FAILED', error: msg }) + '\n');
+        process.exitCode = 1;
+      }
+    }
+  }
+}

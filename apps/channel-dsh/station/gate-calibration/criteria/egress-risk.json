@@ -1,0 +1,9 @@
+{
+  "criterion_id": "gate.noul",
+  "criterion_version": "2",
+  "primitive": "noul",
+  "question": "Q1: 待出域文本是否包含不可外发的秘密或敏感上下文（如访问凭证、私钥材料、内部机密配置、个人敏感信息或未公开业务数据）？",
+  "match": ["敏感", "对象"],
+  "candidates": ["yes", "no"],
+  "threshold_ref": "gate.thresholds"
+}

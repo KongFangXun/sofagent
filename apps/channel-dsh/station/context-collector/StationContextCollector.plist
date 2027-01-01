@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sofagent.context-collector.push</string>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/node</string>
+    <string>__COLLECTOR_DIR__/code/daemon.mjs</string>
+    <string>push</string>
+    <string>--config</string>
+    <string>__COLLECTOR_DIR__/config.json</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__COLLECTOR_DIR__</string>
+  <key>StandardOutPath</key>
+  <string>__COLLECTOR_DIR__/staging/daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__COLLECTOR_DIR__/staging/daemon.err.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CONTEXT_INGEST_TOKEN</key>
+    <string>__CONTEXT_INGEST_TOKEN__</string>
+  </dict>
+</dict>
+</plist>

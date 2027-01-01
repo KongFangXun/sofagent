@@ -1,0 +1,17 @@
+[Unit]
+Description=Sofagent Model Gateway (loopback 127.0.0.1:13099, model provider proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/sofagent/env
+WorkingDirectory=/opt/sofagent
+ExecStart=/usr/bin/node /opt/sofagent/apps/model-gateway/server.mjs --config /etc/sofagent/model-gateway.json
+Restart=always
+RestartSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

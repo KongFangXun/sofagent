@@ -1,0 +1,22 @@
+.DS_Store
+
+# `sofagent up` 的缺省库目录（本地跑出来的，不入仓）
+.sofagent/
+
+# 本体落盘产物：正本是 apps/bridge/src/fixture-ontology.mjs 的 FIXTURE_EXPORT
+apps/bridge/test/fixtures/export.json
+
+# check-ontology 运行态报告（同 sofagent-fdeing 口径）
+.fdeing/
+
+# 兄弟仓 seal 的本地账本目录（测试件未钉 SOFAGENT_SEAL_CWD 时会落仓根；不入仓）
+.seal/
+
+# 本机会话记忆（不入仓）
+.workbuddy/
+
+# 循环治理工作间目录（不入仓）
+.ratchet-*
+
+# 桥侧 seal 对账期望清单（本地运行产物，不入仓）
+apps/channel-dsh/station/.seal-expect/

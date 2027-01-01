@@ -1,0 +1,7 @@
+{
+  "name": "context-collector",
+  "version": "0.1.0",
+  "description": "Local session/memory context collector hooks plus optional sofagent MCP bridge.",
+  "hooks": "./hooks.json",
+  "mcpServers": "./mcp.json"
+}

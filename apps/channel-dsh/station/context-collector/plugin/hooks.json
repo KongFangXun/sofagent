@@ -1,0 +1,64 @@
+{
+  "description": "Local-only context collector hooks (no network, always exit 0). Replace placeholders via install-helper.mjs.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{COLLECTOR_DIR}}/hook.mjs\" SessionStart --config \"{{CONFIG_PATH}}\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{COLLECTOR_DIR}}/hook.mjs\" UserPromptSubmit --config \"{{CONFIG_PATH}}\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{COLLECTOR_DIR}}/hook.mjs\" PostToolUse --config \"{{CONFIG_PATH}}\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{COLLECTOR_DIR}}/hook.mjs\" PreCompact --config \"{{CONFIG_PATH}}\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{COLLECTOR_DIR}}/hook.mjs\" SessionEnd --config \"{{CONFIG_PATH}}\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,279 @@
+name: gate
+
+# 门面仓自检：导航即契约（AGENTS.md §3 硬线 3 · 4）。行为测试依赖邻仓 seal、fdeing 导出器与 s1a task-writer：
+# 三者都检出到本仓工作树内的子目录（actions/checkout 不许逃出 workspace），经 env 或仓内路径显式指给测试件；
+# 缺前置 fail-closed，不静默绿。
+# Facade gate: navigation is the contract. Behaviour tests depend on the neighbor seal, the fdeing exporter and
+# the s1a task-writer: all three are checked out into subdirectories of this workspace (actions/checkout must not
+# escape the workspace) and passed to the tests via env or in-repo paths; a missing precondition fails closed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  facade:
+    runs-on: ubuntu-latest
+    env:
+      # CI 布局是子目录；本地测试件缺省回落是兄弟目录（path.join(REPO,'..','sofagent-seal',...)），两种布局靠 env 对齐
+      SOFAGENT_SEAL_BIN: ${{ github.workspace }}/sofagent-seal/dist/cli.js
+      SOFAGENT_FDEING_EXPORT: ${{ github.workspace }}/sofagent-fdeing/tools/export.mjs
+    steps:
+      - uses: actions/checkout@v4
+      # 主仓 engines >=22，邻仓 seal engines >=24：统一 Node 24（须在 seal build 与 npm test 之前）
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # 邻仓 seal 检出到 <workspace>/sofagent-seal；构建产物 dist/cli.js 供行为测试取用
+      - uses: actions/checkout@v4
+        with:
+          repository: KongFangXun/sofagent-seal
+          path: sofagent-seal
+      # 邻仓 fdeing 检出到 <workspace>/sofagent-fdeing：tools/export.mjs 是 ontology-map 往返用例的导出器
+      - uses: actions/checkout@v4
+        with:
+          repository: KongFangXun/sofagent-fdeing
+          path: sofagent-fdeing
+      # 邻仓 s1a 检出到 <workspace>/sofagent-s1a：bridge-edge-http / bridge-task-http 用真 s1a task-writer 与 migrate
+      - uses: actions/checkout@v4
+        with:
+          repository: KongFangXun/sofagent-s1a
+          path: sofagent-s1a
+
+      # 硬线 3：两版 README §3 的仓名集合与 FAMILY.md §1 左列逐字一致
+      - name: 导航即契约——README §3 仓名集合 = FAMILY §1
+        run: |
+          family() { grep -oE '^\| `sofagent[a-z0-9-]*`' FAMILY.md | tr -d '`| ' | sort; }
+          readme() { sed -n '/^## 3\./,/^## 4\./p' "$1" | grep -oE '^\| `sofagent[a-z0-9-]*`' | tr -d '`| ' | sort; }
+          n=$(family | wc -l); [ "$n" -ge 5 ] || { echo "FAMILY §1 仓名不足 5 个（实得 $n）"; exit 1; }
+          for f in README.md README_CN.md; do
+            [ "$(readme "$f" | wc -l)" -gt 0 ] || { echo "$f §3 仓名为空"; exit 1; }
+            diff <(family) <(readme "$f") || { echo "$f §3 仓名与 FAMILY §1 不一致"; exit 1; }
+          done
+          echo "导航即契约 OK：两版 README §3 = FAMILY §1（$n 仓）"
+
+      # 硬线 4：目录有职责——只许下列目录，多一个或少一个即红
+      # 白名单 = AGENTS.md §3 硬线 4 的固定目录 + 必备件的两个住址（changelog/v1 · skill/sofagent）
+      #          + 四个实现子目录（bridge/src · bridge/test · db/fixtures · db/migrations）
+      #          + 切片夹具目录（bridge/test/fixtures）
+      #          + Console 三目录（console/src · console/public · console/test）
+          #          + 入口子目录（apps/cli）· 部署脚本目录（apps/deploy）与升级测试住址（db/test）
+          #          + 本体实例目录（ontology）
+          #          + 锚推导目录（apps/channel · apps/channel/src），IM 三元组 → dsh_session_id
+          #          + channel-dsh 实现包目录树（渠道/桥/Station/本体规格）与 console 管理面（admin-contract · src/admin）
+          #          + cordis 插件包目录树（plugin/cordis-plugin-sofagent-main 及其 src/scripts）
+          #          + 部署与接入手册目录（handbook：仓内手册正本住址，手册为跟踪件、目录随手册入仓）
+          #          + 模型网关实现包目录树（apps/model-gateway 及其 test；回环网关，RP-26 K01）
+          #          + 家族一键拉取脚本目录（scripts：零依赖 Node 脚本，RP-26 K13）
+          # .sofagent 是 `up` 缺省库目录（本地跑出来的），不入仓、不计目录
+          # .fdeing* 是兄弟仓 RP 流程的本地暂存（不入仓），按所有者 2026-12-04 裁定显式忽略
+          # .ratchet-* 是循环治理工作间目录（不入仓、不计目录、不得被跟踪）
+          # sofagent-seal* / sofagent-fdeing* 是 CI 检出到本仓工作树内的邻仓目录（actions/checkout 不许逃出 workspace），
+          #   它们是 CI 运行态产物，不计目录门；本地复跑时它们不存在，-not -path 对不存在的路径是空操作
+          # .seal* 是兄弟仓 seal 的本地账本目录（seal 子进程 cwd 未钉时的落点），运行态产物，不入仓、不计目录
+      - name: 目录有职责——只许固定目录
+        run: |
+          d=$(find . -mindepth 1 \( -type d -o -type l \) -not -path './.git*' -not -path './.github*' -not -path './.sofagent*' -not -path './.workbuddy*' -not -path './.fdeing*' -not -path './.fdeing*/*' -not -path './.ratchet-*' -not -path './.ratchet-*/*' -not -path './.seal*' -not -path './sofagent-seal*' -not -path './sofagent-seal*/*' -not -path './sofagent-fdeing*' -not -path './sofagent-fdeing*/*' -not -path './sofagent-s1a*' -not -path './sofagent-s1a*/*' | sed 's|^\./||' | LC_ALL=C sort)
+          w=$(printf '%s\n' apps apps/bridge apps/bridge/src apps/bridge/test apps/bridge/test/fixtures apps/channel apps/channel-dsh apps/channel-dsh/source-agent apps/channel-dsh/src apps/channel-dsh/station apps/channel-dsh/station/context-collector apps/channel-dsh/station/context-collector/plugin apps/channel-dsh/station/context-collector/systemd apps/channel-dsh/station/gate-calibration apps/channel-dsh/station/gate-calibration/criteria apps/channel-dsh/station/ontology-opc apps/channel-dsh/station/ontology-opc/.ontology apps/channel-dsh/test apps/channel-feishu apps/channel-feishu/src apps/channel-feishu/test apps/channel/src apps/cli apps/console apps/console/admin-contract apps/console/public apps/console/src apps/console/src/admin apps/console/test apps/db apps/db/fixtures apps/db/migrations apps/db/test apps/deploy apps/mcp apps/mcp/test apps/model-gateway apps/model-gateway/test changelog changelog/v1 handbook ontology plugin plugin/cordis-plugin-sofagent-main plugin/cordis-plugin-sofagent-main/scripts plugin/cordis-plugin-sofagent-main/src scripts skill skill/bot.sofagent skill/sofagent templates | LC_ALL=C sort)
+          [ "$d" = "$w" ] || { echo "目录清单与白名单不符（实得）"; printf '%s\n' "$d"; exit 1; }
+          # 已跟踪件不得匹配 .ratchet-*（顶层或嵌套）：exclude / .gitignore 只管未跟踪件，git add -f 走私的要在这里拦
+          tracked_bad=$(git ls-files -- '.ratchet-*' '*/.ratchet-*')
+          [ -z "$tracked_bad" ] || { echo "已跟踪件含 .ratchet-*（工作间目录不得入仓）："; printf '%s\n' "$tracked_bad"; exit 1; }
+          echo "目录有职责 OK：目录白名单逐项全中（含 symlink：-type l 单列）· 已跟踪 .ratchet-* 零件"
+
+      # 硬线 1：不装实现——实现只许落在声明的实现职责目录；apps/ 外默认只许文档/数据件。
+      #   目录职责表明示（不靠全局放水）：
+      #     · apps/<实现包>/：代码与测试实现；除下述两个含随包文档的目录外，其余 apps/ 子目录一律不放 .md。
+      #     · apps/channel-dsh/：渠道桥 / Station 实现包，允许包内 README 与 ontology-opc 本体规格 .md。
+      #     · apps/console/admin-contract/：管理 API 契约包（含 mock .mjs），允许契约说明 README.md。
+      #     · plugin/cordis-plugin-sofagent-main/：cordis 插件包，src/ 与 scripts/ 子目录允许源码/构建脚本（.ts/.mjs/.js），
+      #     · scripts/：家族一键拉取件（零依赖 Node 脚本，直接子文件 .mjs/.js/.ts），与 AGENTS.md §3 硬线 1 同口径，
+      #       其余非 apps/ 目录仍按白名单扩展名反转（.md .json .sql .csv .html .yml .yaml .txt 等）。
+      - name: 不装实现——apps/ 外只许文档与数据件（白名单反转）
+        run: |
+          # gg()：只吞 rc=1（无命中）。rc≥2 是闸自身故障（坏正则 / 坏 ref / 坏 pathspec）——
+          # 此前无条件吞 rc 的写法把 fatal 一并吞成「无命中」→ 判据静默失效（复现：P2 去掉闭括号仍「纪律 6 OK」rc=0）。
+          # stderr 非空同样算故障：git grep 遇到工作区不可读的已跟踪文件会报 error 但 rc 仍 0/1（复现：chmod 000 后真违规放行）。
+          # 正常路径（无命中 / 有命中 / 带排除 pathspec）stderr 均为空，不会误红。
+          gg() { local rc=0 err; err=$(mktemp); "$@" 2>"$err" || rc=$?; if [ -s "$err" ] || [ "$rc" -gt 1 ]; then echo "::error::grep 闸故障 rc=${rc}（坏正则 / 坏 ref / 工作区不可读？）：$*" >&2; cat "$err" >&2; rm -f "$err"; exit $(( rc > 1 ? rc : 1 )); fi; rm -f "$err"; return 0; }
+          # 已跟踪的 .ratchet-*（顶层或嵌套）先剔除再判扩展名：工作间目录里什么扩展名都可能有，按白名单反转判会把它当合法件放行
+          tracked_bad=$(git ls-files -- '.ratchet-*' '*/.ratchet-*')
+          [ -z "$tracked_bad" ] || { echo "已跟踪件含 .ratchet-*（工作间目录不得入仓）："; printf '%s\n' "$tracked_bad"; exit 1; }
+          listed=$(git ls-files | gg grep -vE '^(\.ratchet-|^.*/\.ratchet-)')
+          outside=$(printf '%s\n' "$listed" | gg grep -v '^apps/')
+          hit=$(printf '%s\n' "$outside" | gg grep -vE '\.(md|json|sql|csv|html|yml|yaml|txt)$|^LICENSE$|^PATENTS$|^\.gitignore$|^sofagent\.png$|^plugin/cordis-plugin-sofagent-main/(src|scripts)/[^/]+\.(mjs|js|ts)$|^scripts/[^/]+\.(mjs|js|ts)$')
+          [ -z "$hit" ] || { echo "apps/ 外不得有实现件（白名单外；实得）"; printf '%s\n' "$hit"; exit 1; }
+          # apps/ 内 .md 仅限上表明示的两个随包文档目录，其余 apps/ 子目录仍零容忍
+          apps_md=$(git ls-files -- 'apps/*.md' 'apps/**/*.md' | gg grep -vE '^apps/channel-dsh/|^apps/console/admin-contract/')
+          [ -z "$apps_md" ] || { echo "apps/ 内不得放 .md（实得）"; printf '%s\n' "$apps_md"; exit 1; }
+          echo "不装实现 OK：apps/ 外只许文档与数据件（白名单反转 + 明示插件源码目录）· apps/ 内 .md 仅限职责表目录"
+
+      # 枚举即契约（OWN-3）：文档里的枚举清单必须与实树 / 代码常量机械一致，任一处漂即红。
+      #   判据 E1–E7 与各自对应事故见 scripts/check-enums.mjs 头注；常量取源码静态解析（不 import 产品件，无副作用）。
+      #   基线红实证：对 R1b 合入前的 8797f7a 跑本门红 4 项（E1 toolCount 7≠11 · E3 子包缺 channel-dsh/model-gateway · E5 顶层缺 scripts · E5 apps 缺 model-gateway）。
+      #   退 2（口径不可得 / 解析为空）同样红：不许空对空判绿。
+      - name: 枚举即契约——文档清单 = 实树 = 代码常量
+        run: node scripts/check-enums.mjs --root .
+
+      # 相对链接可达（OWN-4）：*.md 内相对链接必须解析到仓内存在的文件或目录。
+      #   只查可达不查锚点（锚点校验需标题解析，误报率高，留人工）；代码块内链接样串不算链接。
+      #   预防性门：R1 轮无断链事故，基线绿；单点变异（删目标 / 改链接 / 追加幽灵链接 / img src 断）各真红，见 scripts/check-links.mjs --selftest。
+      - name: 相对链接可达——*.md 内无断链
+        run: node scripts/check-links.mjs --root .
+
+      # setup-family 参数与 dry-run 行为锁（I-7 / S-4）：--root 缺参或跟 - 开头值退 2 不落地；--dry-run 恒 0 且不 clone。
+      - name: setup-family 参数与 dry-run 行为锁
+        run: node scripts/setup-family.test.mjs
+
+      # 家族同文：LICENSE · PATENTS 五仓一份（CI 只能核本仓存在且非空）
+      - name: 许可与专利承诺在位
+        run: |
+          for f in LICENSE PATENTS; do [ -s "$f" ] || { echo "$f 缺失或为空"; exit 1; }; done
+          echo "LICENSE · PATENTS 在位"
+
+      # 行为测试前置：workspace 内邻仓 seal 构建（sofagent-seal/dist/cli.js）或 SOFAGENT_SEAL_BIN 指向已构建件；
+      # 二者都缺即 fail-closed 退 1；SOFAGENT_SEAL_BIN 设了但文件不存在同样退 1（不许「设了就算有」）。
+      - name: 邻仓 seal 前置——构建或 SOFAGENT_SEAL_BIN
+        run: |
+          set -e
+          if [ -n "${SOFAGENT_SEAL_BIN:-}" ] && [ -f "${SOFAGENT_SEAL_BIN}" ]; then
+            echo "使用 SOFAGENT_SEAL_BIN=${SOFAGENT_SEAL_BIN}"
+          elif [ -f sofagent-seal/dist/cli.js ]; then
+            echo "邻仓 seal dist 在位：sofagent-seal/dist/cli.js"
+          elif [ -d sofagent-seal ]; then
+            cd sofagent-seal && npm ci && npm run build
+          elif [ -n "${SOFAGENT_SEAL_BIN:-}" ]; then
+            echo "::error::SOFAGENT_SEAL_BIN=${SOFAGENT_SEAL_BIN} 不存在"
+            exit 1
+          else
+            echo "::error::seal 未构建、未设 SOFAGENT_SEAL_BIN 且邻仓目录不在：行为测试 fail-closed（不得静默绿）"
+            exit 1
+          fi
+
+      # fdeing 导出器前置：ontology-map 往返用例要跑它的 tools/export.mjs（零依赖件，免装）；缺席时该件退 3（not-measured），串跑器随之退 3 而非 0
+      - name: 邻仓 fdeing 前置——导出器在位
+        run: |
+          set -e
+          if [ -n "${SOFAGENT_FDEING_EXPORT:-}" ] && [ -f "${SOFAGENT_FDEING_EXPORT}" ]; then
+            echo "使用 SOFAGENT_FDEING_EXPORT=${SOFAGENT_FDEING_EXPORT}"
+          elif [ -f sofagent-fdeing/tools/export.mjs ]; then
+            echo "邻仓 fdeing 导出器在位：sofagent-fdeing/tools/export.mjs"
+          else
+            echo "::warning::sofagent-fdeing 导出器不在场：ontology-map 往返用例将退 3（not-measured）"
+          fi
+
+      # 邻仓 s1a 前置：bridge-edge-http / bridge-task-http 要真 s1a task-writer（需 better-sqlite3 原生件在 node 24 下可用）
+      - name: 邻仓 s1a 前置——npm ci 装 better-sqlite3
+        run: |
+          set -e
+          cd sofagent-s1a && npm ci
+          node -e 'const D=require("better-sqlite3");const db=new D(":memory:");db.prepare("select 1 as x").get();console.log("better-sqlite3 ok")'
+
+      - name: 行为测试——npm test
+        run: npm test
+
+      # 运行态零残留（仓自含）：npm test 跑完后工作区不得多出任何未跟踪件 / 运行态目录。
+      # 测试件把 seal 的 cwd / 临时库 / 导出产物都钉到 os.tmpdir()，仓内落一个都算泄漏。
+      # 排除：CI 检出的三个邻仓目录（sofagent-seal* / sofagent-fdeing* / sofagent-s1a*）是检出产物，不是测试残留。
+      - name: 运行态零残留——npm test 后工作区无未跟踪件
+        run: |
+          leak=$(git status --porcelain | grep -E '^\?\?' | grep -vE '^\?\? sofagent-(seal|fdeing|s1a)' || true)
+          [ -z "$leak" ] || { echo "npm test 在仓内留下运行态残留（实得）："; printf '%s\n' "$leak"; exit 1; }
+          tracked_bad=$(git ls-files -- '.ratchet-*' '*/.ratchet-*')
+          [ -z "$tracked_bad" ] || { echo "已跟踪件含 .ratchet-*："; printf '%s\n' "$tracked_bad"; exit 1; }
+          echo "运行态零残留 OK：untracked=0（邻仓检出目录除外）· 已跟踪 .ratchet-* 零件"
+
+      # 纪律 6（仓自含）：本仓不得引用兄弟仓流程件与跨仓过程编号，也不得写死兄弟仓路径。
+      # 形态一：跨仓过程编号 / 节点路径 / 本机绝对路径（模式见 P1，逐 token 拼接以免本文件自命中，大小写不敏感原样保留）· 全仓扫。
+      # 形态二：跨仓源码 import/require/from/require.resolve 耦合、裸副作用 import 与兄弟仓相对检出路径引用 · **只扫 apps/，全量文件零整文件豁免**。
+      #   收窄理由：裸仓名标识（路由表 / 仓名映射里的 'sofagent-xxx' 字符串）与独立配置项 /opt/ 站点部署默认位字符串本身不构成源码耦合；
+      #   而 import/require 字面直接引入兄弟仓源码、以及 '..' 段指向兄弟仓检出目录，均在本判据命中面内（下方正/反例对照自证）。
+      # 逐行豁免（不按文件跳过）：全部 apps/ 文件照常 git grep，命中后只剔除核对过的 9 条「文件 + 行原文」env 优先兜底行原文；
+      #   同一文件里任何新增的 require('sofagent-seal') 等非兜底行原样判红（步内有过滤函数正反例自证）。
+      # 已知边界（行级 git grep 固有）：跨行 import( 换行写裸名 与多行 path.join 参数折行时，模块名与调用标识不在同一行会漏检；
+      #   此处如实登记边界、不谎称跨行全覆盖，亦不为此引入复杂解析器，跨行拼装由 code review 与测试覆盖兜底。
+      # 形态三：任何 *.md 的**可执行**语境里写死兄弟仓相对路径（`../sofagent-xxx/...`）与裸目录名绝对段。排除 FAMILY.md：它是家族对照表，
+      #   §5 对账脚本与改表同步清单的职责就是点名兄弟仓，且不是可执行命令。形态三与形态四不受形态二逐行豁免影响（沿用原 5 件测试排除）。
+      - name: 纪律 6——仓自含，零兄弟仓引用
+        run: |
+          # gg()：只吞 rc=1（无命中）。rc≥2 是闸自身故障（坏正则 / 坏 ref / 坏 pathspec）——
+          # 此前无条件吞 rc 的写法把 fatal 一并吞成「无命中」→ 判据静默失效（复现：P2 去掉闭括号仍「纪律 6 OK」rc=0）。
+          # stderr 非空同样算故障：git grep 遇到工作区不可读的已跟踪文件会报 error 但 rc 仍 0/1（复现：chmod 000 后真违规放行）。
+          # 正常路径（无命中 / 有命中 / 带排除 pathspec）stderr 均为空，不会误红。
+          gg() { local rc=0 err; err=$(mktemp); "$@" 2>"$err" || rc=$?; if [ -s "$err" ] || [ "$rc" -gt 1 ]; then echo "::error::grep 闸故障 rc=${rc}（坏正则 / 坏 ref / 工作区不可读？）：$*" >&2; cat "$err" >&2; rm -f "$err"; exit $(( rc > 1 ? rc : 1 )); fi; rm -f "$err"; return 0; }
+          # 正向 pathspec 须非空：`-- apps` 写错成 `-- packages` 时 git grep 作用域为空 → rc=1 → 被 gg 当无命中 → 真违规放行（复现）。
+          # 排除项写错只是少排 → 多命中 → 假红（安全方向），不在此断言。
+          scope() { [ -n "$(git ls-files -- "$@")" ] || { echo "::error::pathspec 作用域为空（写错目录名？）：$*" >&2; exit 1; }; }
+          scope apps; scope '*.md'
+          # 大小写不敏感（-i）原样保留：SOFAGENT-S1A / PlAn / ledger 之类的大小写变体此前全漏。
+          # 分隔符类 [-‐‑–—.] 覆盖 ASCII 连字符、U+2010 / U+2011 / U+2013 / U+2014 连字符族与点号；
+          # 不收下划线——`SOFAGENT_S1A_BIN` 这类环境变量名与 `sofagent_s1a` 同形，收了必误伤（ports.mjs 十余处）。
+          # 仍有界外变体不在本闸内（下划线变体、零宽字符、同形字、运行时变量拼路径）：正则追不上，须所有者另议白名单方案。
+          P1="PL""AN/|LE""DGER/[A-Za-z]|DEC""ISIONS|CONV""ERGENCE|REL""EASE-SOP|蒸""馏/|/U""sers/|\.\./ST""ANDARD|容""器台账|容""器纪律|R""P-0[0-9]|S1""M-INSTRUCT|台账 ?§|主卡 ?§"
+          hit1=$(gg git grep -i -nE "$P1" -- . ':!.workbuddy')
+          [ -z "$hit1" ] || { echo "纪律 6 形态一命中（跨仓过程编号 / 节点路径）："; printf '%s\n' "$hit1"; exit 1; }
+          P2="((require|import)(\.resolve)?[[:space:]]*\(|from|(^|[^A-Za-z0-9_.])import[[:space:]]+)[[:space:]]*['\"\`][^'\"\`]*sofagent[-‐‑–—.]?(s1a|seal|fdeing|ratchet|s1m)|\.\.[^A-Za-z0-9]{0,8}sofagent[-‐‑–—.]?(s1a|seal|fdeing|ratchet|s1m)"
+          # 正则活性与命中面自证（正例：import() / require / require.resolve / from / 裸 import 单引号与反引号 / path.join .. 段必须全中）
+          for pos in \
+            "const m = await import('../sofagent-fdeing/tools/export.mjs')" \
+            "const m = require('/opt/sofagent-s1a/src/task-writer.js')" \
+            "const r = require.resolve('sofagent-seal')" \
+            "import 'sofagent-seal'" \
+            "import \`sofagent-s1m\`" \
+            "import x from 'sofagent-s1a/src/gate.js'" \
+            "const p = path.join(REPO, '..', 'sofagent-seal', 'dist', 'cli.js')"; do
+            printf '%s\n' "$pos" | grep -qE "$P2" || { echo "::error::纪律 6 P2 正例对照未命中（正则失活或漏 import/require）：$pos" >&2; exit 1; }
+          done
+          for neg in \
+            "const repo = 'sofagent-s1a';" \
+            "const defaultRoot = '/opt/sofagent-s1a';"; do
+            if printf '%s\n' "$neg" | grep -qE "$P2"; then { echo "::error::纪律 6 P2 反例对照误伤（非耦合字符串被命中）：$neg" >&2; exit 1; }; fi
+          done
+          # 逐行精确豁免（文件 + 行原文双重相等，只滤已核对的 9 条 env 优先兜底行；整文件不跳过，任何新增命中行一律保留）
+          p2_filter() {
+            awk "
+              NF == 0 { next }
+              {
+                file = \$0; sub(/:.*/, \"\", file)
+                body = \$0; sub(/^[^:]+:[0-9]+:/, \"\", body)
+              }
+              (file == \"apps/bridge/test/m15.mjs\" || file == \"apps/channel-feishu/test/callback.mjs\" || file == \"apps/channel-feishu/test/session.mjs\") && body == \"const SEAL_BIN = process.env.SOFAGENT_SEAL_BIN ?? path.join(REPO, '..', 'sofagent-seal', 'dist', 'cli.js');\" { next }
+              file == \"apps/bridge/test/m15.mjs\" && body == \"const S1A_BIN = process.env.SOFAGENT_S1A_BIN ?? path.join(REPO, '..', 'sofagent-s1a', 'bin', 's1a.js');\" { next }
+              file == \"apps/bridge/test/ontology-map.mjs\" && body == \"const FDEING_EXPORT = process.env.SOFAGENT_FDEING_EXPORT ?? path.resolve(REPO, '..', 'sofagent-fdeing', 'tools', 'export.mjs');\" { next }
+              file == \"apps/bridge/test/slice.mjs\" && body == \"  process.env.SOFAGENT_SEAL_BIN ?? path.join(HERE, '..', '..', '..', '..', 'sofagent-seal', 'dist', 'cli.js');\" { next }
+              file == \"apps/channel-dsh/src/ledger-bridge.mjs\" && body == \"  const here = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../sofagent-fdeing/tools/check-ontology.mjs');\" { next }
+              file == \"apps/channel-dsh/station/ontology-opc/build-runtime.mjs\" && body == \"  const fromHere = path.resolve(HERE, '../../../../../sofagent-fdeing/tools/export.mjs');\" { next }
+              file == \"apps/channel-dsh/test/gate-calibration.test.mjs\" && body == \"    path.resolve(WORKTREE_ROOT, '..', 'sofagent-s1a'),\" { next }
+              { print }
+            "
+          }
+          # 过滤函数自证：原豁免名单文件内新增一条非 env 兜底 require 命中行，经 P2 正则且经 p2_filter 后必须仍留存判红
+          fake_hit=$(printf '%s\n' "apps/channel-dsh/src/ledger-bridge.mjs:1:const extra = require('sofagent-seal');" | grep -E "$P2" | p2_filter)
+          [ -n "$fake_hit" ] || { echo "::error::纪律 6 P2 过滤自证失败：原豁免文件内新增 require 被误滤" >&2; exit 1; }
+          # 全量扫 apps（零 :! 文件排除），再对命中行跑逐行精确豁免
+          hit2=$(gg git grep -i -nE "$P2" -- apps | p2_filter)
+          [ -z "$hit2" ] || { echo "纪律 6 形态二命中（写死兄弟仓耦合/路径；非 env 优先兜底行一律判红）："; printf '%s\n' "$hit2"; exit 1; }
+          # 形态二作用域自证：证明 apps/ 作用域内确有文件被扫到
+          probe=$(gg git grep -i -lE "import" -- apps)
+          [ -n "$probe" ] || { echo "::error::纪律 6 形态二作用域为空（apps/ 扫不到文件？）" >&2; exit 1; }
+          # 形态三：此前写作 '\.\./so""fagent-[a-z]+/'——单引号串里 "" 是字面量两个引号字符，不是拼接，
+          # 该判据自引入起恒不命中（死判据）。改为不含 "" 的直接式；并补裸目录名变体（../s1a/ 这类去前缀写法）。
+          hit3=$(gg git grep -i -nE '\.\./sofagent-[a-z]+/' -- '*.md' ':!FAMILY.md')
+          [ -z "$hit3" ] || { echo "纪律 6 形态三命中（文档里写死兄弟仓相对路径；须 env 优先 + fail-closed）："; printf '%s\n' "$hit3"; exit 1; }
+          hit4=$(gg git grep -i -nE '(^|[^a-z0-9-])/(s1a|seal|fdeing|ratchet|s1m)/' -- '*.md' apps \
+            ':!FAMILY.md' ':!apps/bridge/test/m15.mjs' ':!apps/bridge/test/ontology-map.mjs' ':!apps/bridge/test/slice.mjs' \
+            ':!apps/channel-feishu/test/callback.mjs' ':!apps/channel-feishu/test/session.mjs')
+          [ -z "$hit4" ] || { echo "纪律 6 形态三命中（裸目录名写兄弟仓路径）："; printf '%s\n' "$hit4"; exit 1; }
+          echo "纪律 6 OK：跨仓引用 0 · 兄弟仓源码耦合/相对检出 0（形态二全量扫 apps/，逐行豁免 9 条 env 兜底原文行）· 文档相对路径 0"
+
+      # 跨仓同文（AGENTS.md §5）：三判据仓的 §2 须与门面逐字相同。CI 无法克隆兄弟仓，只能在**本仓**钉门面 §2 的 sha256：
+      #   四仓各钉**同一个值**——任一仓漂移即本仓红；四仓值不同即有人没同批改。四仓同批改 §2 时须同批换此值（所有者批准，判 X）。
+      #   行数须 ≥8：空对空 sha 相等会把「没写」判成「一致」。
+      - name: 跨仓同文——AGENTS §2 逐字相同（钉 sha256）
+        run: |
+          sec() { awk '/^## 2\./,/^## 3\./{if(/^## 3\./)exit;print}' AGENTS.md; }
+          n=$(sec | wc -l); [ "$n" -ge 8 ] || { echo "AGENTS.md §2 行数异常（实得 $n，期望 ≥8）：抽段失效或节被删"; exit 1; }
+          h=$(sec | sha256sum | cut -d' ' -f1)
+          [ "$h" = "5702bb90da039c1f9dfd94f45ffd3fed3bbe97c4f5a95785451577e761715f59" ] || { echo "AGENTS.md §2 与门面不同文（sha256=${h}）：须与门面 AGENTS.md §2 逐字相同，改红线须所有者批准并同批改四仓"; exit 1; }
+          echo "跨仓同文 OK：AGENTS.md §2 sha256 与门面一致"

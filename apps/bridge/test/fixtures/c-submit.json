@@ -1,0 +1,1 @@
+{"criterion_id":"c-submit","criterion_version":1,"primitive":"noul","question":"交接动作是否为 submit","match":["\"action_id\":\"submit\""],"threshold_ref":"t1"}

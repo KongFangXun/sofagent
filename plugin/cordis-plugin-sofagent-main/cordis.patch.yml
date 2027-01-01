@@ -1,0 +1,9 @@
+# sofagent cordis-plugin-sofagent-main bundle patch v1.0.0——注册为 DSH profile layer
+# 文案正本：package.json.description（本文件 description 为挂载侧摘要，与正本不同文）
+- insert:
+    - id: sofagent-main
+      name: 'cordis-plugin-sofagent-main'
+      inject: []
+      config:
+        seam: "non-seam:tool-set"    # 语义：非宿主事件接入（工具集）——只转发主仓 MCP 壳 5 个工具入口，不订阅宿主事件、不做本体对错判定
+        description: "DSH profile layer 挂载侧摘要（seam: non-seam:tool-set）：主仓工具集插件壳，仅 provide sofagent.main 工具 API，不订阅宿主事件、不做本体对错判定"

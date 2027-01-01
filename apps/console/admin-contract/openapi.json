@@ -1,0 +1,5588 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "sofagent Admin BFF API",
+    "version": "0.1.0",
+    "description": "Unified /admin/v1 management backend contract for the external Dashboard UI team (GrapHub). UI is built by GrapHub; RBAC, effective-chain safety and APIs are owned by sofagent. Iron rule: Dashboard never edits gate criteria/thresholds directly into effect; it only creates proposals that require boss L1 human Feishu signoff. Real backend currently implements 17 read-only GET endpoints; every operation marked x-implementation-status=\"planned\" returns 405 on the real server (or 403 if role is disallowed) and is mocked on the mock server. Redirect policy: all loopback HTTP probes and Langfuse fetches use redirect=manual and refuse 3xx without following (langfuse_redirect_refused). Embedded secret strings in any returned field are redacted before truncation."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8790",
+      "description": "Local loopback real Admin BFF (bind non-loopback is refused)"
+    },
+    {
+      "url": "http://127.0.0.1:8799",
+      "description": "Local contract mock server for UI parallel development"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Health",
+      "description": "Health and acceptance read models"
+    },
+    {
+      "name": "Tickets",
+      "description": "DSH ticket read-only summaries"
+    },
+    {
+      "name": "Ledger",
+      "description": "Console four-ledger read-only views"
+    },
+    {
+      "name": "Gates",
+      "description": "Gate judgments, criteria, thresholds"
+    },
+    {
+      "name": "Identity",
+      "description": "Identity, role grants and bot bindings"
+    },
+    {
+      "name": "Audit",
+      "description": "Read-only seal trail summaries"
+    },
+    {
+      "name": "Observability",
+      "description": "Loopback Langfuse trace summaries"
+    },
+    {
+      "name": "Future Management",
+      "description": "Planned P0/P1 write and job APIs (mock only in this batch)"
+    }
+  ],
+  "security": [
+    {
+      "adminBearer": []
+    }
+  ],
+  "paths": {
+    "/admin/v1/health": {
+      "get": {
+        "summary": "Aggregated component health, DB availability and loopback probes",
+        "tags": [
+          "Health"
+        ],
+        "operationId": "getHealth",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HealthData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/acceptance/latest": {
+      "get": {
+        "summary": "Latest acceptance A-01..A-17 report and VERSION metadata (read-only log)",
+        "tags": [
+          "Health"
+        ],
+        "operationId": "getAcceptanceLatest",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AcceptanceData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/tickets": {
+      "get": {
+        "summary": "Paginated DSH ticket summaries (no prompt body)",
+        "tags": [
+          "Tickets"
+        ],
+        "operationId": "getTickets",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "queued",
+                "assigned",
+                "running",
+                "in_progress",
+                "waiting",
+                "ended",
+                "done",
+                "completed",
+                "blocked",
+                "failed",
+                "cancelled",
+                "canceled"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/TicketSummary"
+                          }
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/tickets/{id}": {
+      "get": {
+        "summary": "Ticket detail aggregated with task_link, object_state, handoff_record, approval and bridge cursor",
+        "tags": [
+          "Tickets"
+        ],
+        "operationId": "getTicketsById",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TicketDetailData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/objects": {
+      "get": {
+        "summary": "Paginated object_state rows",
+        "tags": [
+          "Ledger"
+        ],
+        "operationId": "getObjects",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ObjectStateRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/approvals": {
+      "get": {
+        "summary": "Paginated approval rows with derived state",
+        "tags": [
+          "Ledger"
+        ],
+        "operationId": "getApprovals",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ApprovalRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/handoffs": {
+      "get": {
+        "summary": "Paginated handoff_record rows",
+        "tags": [
+          "Ledger"
+        ],
+        "operationId": "getHandoffs",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/HandoffRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/gates/judgments": {
+      "get": {
+        "summary": "Paginated s1a gate judgments",
+        "tags": [
+          "Gates"
+        ],
+        "operationId": "getGatesJudgments",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/JudgmentRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/gates/criteria": {
+      "get": {
+        "summary": "Criteria metadata from configured criteria directory (question truncated, no path traversal)",
+        "tags": [
+          "Gates"
+        ],
+        "operationId": "getGatesCriteria",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/CriterionRow"
+                          }
+                        },
+                        "total_files": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/gates/thresholds": {
+      "get": {
+        "summary": "s1a threshold versions and EGRESS threshold lifecycle metadata (signoff boolean only)",
+        "tags": [
+          "Gates"
+        ],
+        "operationId": "getGatesThresholds",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ThresholdsData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/identity": {
+      "get": {
+        "summary": "Identity mappings with active/retired marker",
+        "tags": [
+          "Identity"
+        ],
+        "operationId": "getIdentity",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/IdentityRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Plan: create identity to org mapping",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postIdentity",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "im_source": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "dingtalk",
+                      "manual"
+                    ]
+                  },
+                  "im_userid": {
+                    "type": "string"
+                  },
+                  "org_id": {
+                    "type": "string"
+                  },
+                  "domain_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "im_source",
+                  "im_userid",
+                  "org_id",
+                  "domain_id"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/role-grants": {
+      "get": {
+        "summary": "Role grants with active/revoked marker",
+        "tags": [
+          "Identity"
+        ],
+        "operationId": "getRoleGrants",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/RoleGrantRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Plan: propose/grant an organization role",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postRoleGrants",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-redline": "Admin-role elevation may require L1 policy signoff per tenant policy",
+        "description": "REDLINE Admin-role elevation may require L1 policy signoff per tenant policy: Never auto-applied or self-signed by Dashboard/BFF. Requires boss L1 human Feishu signature (R2/R3) before effect; this side only builds proposals/jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "org_id": {
+                    "type": "string"
+                  },
+                  "domain_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "signer",
+                      "admin"
+                    ]
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "org_id",
+                  "domain_id",
+                  "role"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/bots": {
+      "get": {
+        "summary": "Bot bindings (secret/token columns always stripped)",
+        "tags": [
+          "Identity"
+        ],
+        "operationId": "getBots",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size, integer 1..200 (default 50).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url cursor from previous meta.next_cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/BotRow"
+                          }
+                        }
+                      },
+                      "required": [
+                        "available",
+                        "items"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/audit/status": {
+      "get": {
+        "summary": "Seal trail tail-window counters (read-only, never invokes record)",
+        "tags": [
+          "Audit"
+        ],
+        "operationId": "getAuditStatus",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AuditStatusData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/audit/events": {
+      "get": {
+        "summary": "Latest matching seal trail event summaries (max 50, no HMAC signature fields)",
+        "tags": [
+          "Audit"
+        ],
+        "operationId": "getAuditEvents",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AuditEventsData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/observability/summary": {
+      "get": {
+        "summary": "Loopback Langfuse sample-window summary (available=false on unreachable/non-loopback)",
+        "tags": [
+          "Observability"
+        ],
+        "operationId": "getObservabilitySummary",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ObservabilitySummaryData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/observability/traces": {
+      "get": {
+        "summary": "Trace metadata filtered by ticket_id (name or sessionId); prompt/input omitted",
+        "tags": [
+          "Observability"
+        ],
+        "operationId": "getObservabilityTraces",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "implemented",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TraceListData"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Non-GET method on a read-only endpoint for non-auditor roles (auditor receives 403 FORBIDDEN).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/acceptance/runs": {
+      "post": {
+        "summary": "Plan: trigger an async health/acceptance run job",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postAcceptanceRuns",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "quick",
+                      "full"
+                    ],
+                    "default": "quick"
+                  }
+                },
+                "required": [
+                  "base_revision"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/gates/changes": {
+      "post": {
+        "summary": "Plan: create gate/threshold change proposal (never directly effective)",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postGatesChanges",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-redline": "R2 (boss L1 human Feishu signoff required)",
+        "description": "REDLINE R2 (boss L1 human Feishu signoff required): Never auto-applied or self-signed by Dashboard/BFF. Requires boss L1 human Feishu signature (R2/R3) before effect; this side only builds proposals/jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateChangeProposal"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/approvals/{id}/remind": {
+      "post": {
+        "summary": "Plan: send Feishu reminder card for a pending approval (never signs)",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postApprovalsByIdRemind",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-redline": "Reminder only; R1 signing remains human-only in Feishu",
+        "description": "REDLINE Reminder only; R1 signing remains human-only in Feishu: Never auto-applied or self-signed by Dashboard/BFF. Requires boss L1 human Feishu signature (R2/R3) before effect; this side only builds proposals/jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "message": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "base_revision"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/identity/retire": {
+      "post": {
+        "summary": "Plan: retire an identity mapping",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postIdentityRetire",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "im_source": {
+                    "type": "string"
+                  },
+                  "im_userid": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "im_source",
+                  "im_userid",
+                  "reason"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/role-grants/revoke": {
+      "post": {
+        "summary": "Plan: revoke an organization role grant",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postRoleGrantsRevoke",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "org_id": {
+                    "type": "string"
+                  },
+                  "domain_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "org_id",
+                  "domain_id",
+                  "role"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/scoped-tokens": {
+      "post": {
+        "summary": "Plan: issue a scoped short-TTL token (secret returned once, never logged)",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postScopedTokens",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "token_id": {
+                          "type": "string"
+                        },
+                        "token": {
+                          "type": "string",
+                          "description": "Shown once on real issuance; mock returns placeholder only."
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "token_id",
+                        "token",
+                        "expires_at"
+                      ]
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "ttl_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 86400
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "subject",
+                  "scopes",
+                  "ttl_seconds"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/scoped-tokens/revoke": {
+      "post": {
+        "summary": "Plan: revoke a scoped token by id",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postScopedTokensRevoke",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "token_id": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "token_id",
+                  "reason"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/config/ops": {
+      "put": {
+        "summary": "Plan: update operational parameters and alert rules (CAS via base_revision)",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "putConfigOps",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "alert_rules": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "poll_interval_sec": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 3600
+                  }
+                },
+                "required": [
+                  "base_revision"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/system/upgrade": {
+      "post": {
+        "summary": "Plan: start sandboxed upgrade job after L1 approval",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postSystemUpgrade",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-redline": "R3 (boss L1 human signoff for production upgrade execution)",
+        "description": "REDLINE R3 (boss L1 human signoff for production upgrade execution): Never auto-applied or self-signed by Dashboard/BFF. Requires boss L1 human Feishu signature (R2/R3) before effect; this side only builds proposals/jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "target_version": {
+                    "type": "string"
+                  },
+                  "canary": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "target_version"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/system/rollback": {
+      "post": {
+        "summary": "Plan: start rollback job after L1 approval",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postSystemRollback",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-redline": "R3 (boss L1 human signoff for rollback execution)",
+        "description": "REDLINE R3 (boss L1 human signoff for rollback execution): Never auto-applied or self-signed by Dashboard/BFF. Requires boss L1 human Feishu signature (R2/R3) before effect; this side only builds proposals/jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "target_version": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "base_revision",
+                  "target_version",
+                  "reason"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/system/backup": {
+      "post": {
+        "summary": "Plan: start database backup job",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "postSystemBackup",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Required client-generated unique key (8..128 chars) for safe retries of planned mutations.",
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Planned operation accepted (mock only; real server returns 405 until implemented).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PlannedReceipt"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optimistic concurrency base revision when applicable."
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "console",
+                      "dsh",
+                      "s1a",
+                      "all"
+                    ],
+                    "default": "all"
+                  }
+                },
+                "required": [
+                  "base_revision"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/jobs/{id}": {
+      "get": {
+        "summary": "Plan: poll async job status for upgrade/rollback/backup/acceptance runs",
+        "tags": [
+          "Future Management"
+        ],
+        "operationId": "getJobsById",
+        "security": [
+          {
+            "adminBearer": []
+          }
+        ],
+        "x-implementation-status": "planned",
+        "x-roles": [
+          "platform_admin",
+          "auditor",
+          "l1_approver"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success envelope. Paginated list endpoints include limit/next_cursor/has_more in meta.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/JobStatus"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit/cursor/filter/body or missing Idempotency-Key (mock).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid admin Bearer credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role forbidden by RBAC: auditor on any non-GET always receives 403 FORBIDDEN before route matching; planned operations also return 403 when role is outside x-roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource or route not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Operation is planned or method is not enabled on the real backend in this batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reserved upstream error; note observability and list stores degrade gracefully with data.available=false inside HTTP 200 instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "adminBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Admin-audience Bearer token mapped server-side to { actorId, role }. Never reuse staff /v1 tokens. Production exposure must be via internal nginx + VPN/mTLS to loopback port."
+      }
+    },
+    "schemas": {
+      "ErrorDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retryable",
+          "request_id"
+        ]
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ]
+      },
+      "Meta": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "request_id",
+          "server_time"
+        ]
+      },
+      "HealthData": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ]
+          },
+          "viewer": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "platform_admin",
+                  "auditor",
+                  "l1_approver"
+                ]
+              },
+              "actor_id": {
+                "type": "string"
+              },
+              "can_approve_l1": {
+                "type": "boolean"
+              },
+              "read_only": {
+                "type": "boolean"
+              }
+            }
+          },
+          "databases": {
+            "type": "object",
+            "properties": {
+              "console": {
+                "type": "object",
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "source_mtime": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Source database file mtime (ISO8601) for snapshot freshness"
+                  }
+                }
+              },
+              "dsh": {
+                "type": "object",
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "source_mtime": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Source database file mtime (ISO8601) for snapshot freshness"
+                  }
+                }
+              },
+              "s1a": {
+                "type": "object",
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "source_mtime": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Source database file mtime (ISO8601) for snapshot freshness"
+                  }
+                }
+              }
+            }
+          },
+          "systemd": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "unit": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "nullable": true
+                }
+              }
+            }
+          },
+          "endpoints": {
+            "type": "object",
+            "properties": {
+              "dsh": {
+                "type": "object",
+                "properties": {}
+              },
+              "egress_gate": {
+                "type": "object",
+                "properties": {}
+              },
+              "agent_http": {
+                "type": "object",
+                "properties": {}
+              },
+              "langfuse": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "required": [
+          "status",
+          "viewer",
+          "databases",
+          "systemd",
+          "endpoints"
+        ]
+      },
+      "AcceptanceItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "partial",
+              "not-measured",
+              "fail",
+              "baseline",
+              "unknown"
+            ]
+          },
+          "raw_status": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "AcceptanceData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          },
+          "reported_count": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AcceptanceItem"
+            }
+          },
+          "version": {
+            "type": "object",
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "available",
+          "items",
+          "version"
+        ]
+      },
+      "TicketSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "ended": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "nullable": true
+          },
+          "reportState": {
+            "type": "string",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "createdAt",
+          "updatedAt",
+          "ended",
+          "state",
+          "reportState",
+          "summary"
+        ]
+      },
+      "TicketListData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TicketSummary"
+            }
+          }
+        },
+        "required": [
+          "available",
+          "items"
+        ]
+      },
+      "TicketDetailData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "ended": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "nullable": true
+          },
+          "reportState": {
+            "type": "string",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          },
+          "bridge_cursor": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "console_db": {
+            "type": "object",
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "nullable": true
+              }
+            }
+          },
+          "task_link": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "object_state": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "handoff_record": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "approval": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "bridge_state_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available"
+        ]
+      },
+      "ObjectStateRow": {
+        "type": "object",
+        "properties": {
+          "object_ref": {
+            "type": "string"
+          },
+          "domain_id": {
+            "type": "string"
+          },
+          "object_type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "holder_kind": {
+            "type": "string",
+            "nullable": true
+          },
+          "holder_ref": {
+            "type": "string",
+            "nullable": true
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "ApprovalRow": {
+        "type": "object",
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "domain_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "signer_org_id": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "nullable": true
+          },
+          "state": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "HandoffRow": {
+        "type": "object",
+        "properties": {
+          "receipt_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "object_ref": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        }
+      },
+      "JudgmentRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "criterion_id": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "CriterionRow": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "criterion_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "criterion_version": {
+            "type": "string",
+            "nullable": true
+          },
+          "primitive": {
+            "type": "string",
+            "nullable": true
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "threshold_ref": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "file",
+          "criterion_id",
+          "criterion_version",
+          "primitive",
+          "question",
+          "threshold_ref"
+        ]
+      },
+      "ThresholdsData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "s1a": {
+            "type": "object",
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "nullable": true
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    },
+                    "tenant_id": {
+                      "type": "string"
+                    },
+                    "reviewed_at": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "retired_at": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "egress": {
+            "type": "object",
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "nullable": true
+              },
+              "table_version": {
+                "type": "integer",
+                "nullable": true
+              },
+              "lifecycle": {
+                "type": "string",
+                "nullable": true
+              },
+              "max_score": {
+                "type": "number",
+                "nullable": true
+              },
+              "has_signoff": {
+                "type": "boolean"
+              },
+              "entry_count": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "s1a",
+          "egress"
+        ]
+      },
+      "IdentityRow": {
+        "type": "object",
+        "properties": {
+          "im_source": {
+            "type": "string"
+          },
+          "im_userid": {
+            "type": "string"
+          },
+          "domain_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "retired_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RoleGrantRow": {
+        "type": "object",
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "domain_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "granted_at": {
+            "type": "string"
+          },
+          "granted_by": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BotRow": {
+        "type": "object",
+        "properties": {
+          "binding_id": {
+            "type": "string"
+          },
+          "domain_id": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "owner_org_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        }
+      },
+      "AuditStatusData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "sample_records": {
+            "type": "integer"
+          },
+          "record_count": {
+            "type": "integer"
+          },
+          "check_count": {
+            "type": "integer"
+          },
+          "last_record_ts": {
+            "type": "string",
+            "nullable": true
+          },
+          "height": {
+            "type": "integer",
+            "nullable": true
+          },
+          "total_records": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AuditEventsData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "nullable": true
+                },
+                "ts": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "surface": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "action": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "verdict": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "taskId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "subject": {
+                  "type": "string",
+                  "nullable": true
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "available",
+          "items"
+        ]
+      },
+      "ObservabilitySummaryData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Failure reason when available=false, e.g. langfuse_redirect_refused (3xx never followed), langfuse_url_must_be_loopback_http, langfuse_timeout, langfuse_unreachable, langfuse_http_<status>."
+          },
+          "sample_window": {
+            "type": "string"
+          },
+          "sample_size": {
+            "type": "integer"
+          },
+          "trace_count": {
+            "type": "integer"
+          },
+          "reported_total": {
+            "type": "integer",
+            "nullable": true
+          },
+          "turn_trace_count": {
+            "type": "integer"
+          },
+          "station_bridge_business_count": {
+            "type": "integer"
+          },
+          "probe_trace_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "additionalProperties": true
+      },
+      "TraceListData": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Failure reason when available=false, e.g. langfuse_redirect_refused (3xx never followed), langfuse_url_must_be_loopback_http, langfuse_timeout, langfuse_unreachable, langfuse_http_<status>."
+          },
+          "ticket_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "name": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "timestamp": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "sessionId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "available",
+          "items"
+        ]
+      },
+      "PlannedReceipt": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "queued"
+            ]
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "requires_l1_signoff": {
+            "type": "boolean"
+          },
+          "redline": {
+            "type": "string"
+          },
+          "effective": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "requires_l1_signoff",
+          "effective"
+        ],
+        "additionalProperties": true
+      },
+      "JobStatus": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "awaiting_l1"
+            ]
+          },
+          "progress": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "job_id",
+          "kind",
+          "state"
+        ]
+      },
+      "GateChangeProposal": {
+        "type": "object",
+        "properties": {
+          "base_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "threshold_update",
+              "criterion_update",
+              "criterion_toggle"
+            ]
+          },
+          "target_ref": {
+            "type": "string"
+          },
+          "proposal": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 4
+          },
+          "l1_signoff_request": {
+            "type": "boolean",
+            "description": "When true, request boss L1 Feishu human signoff; backend never self-signs."
+          }
+        },
+        "required": [
+          "base_revision",
+          "kind",
+          "target_ref",
+          "proposal",
+          "reason"
+        ]
+      }
+    }
+  }
+}

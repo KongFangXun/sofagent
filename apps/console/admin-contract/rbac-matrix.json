@@ -1,0 +1,202 @@
+{
+  "version": "0.1.0",
+  "audience": "admin-bff",
+  "audience_note": "Admin credentials are completely separate from staff /v1 Bearer tokens. Static server-side mapping is env ADMIN_BFF_TOKENS_JSON mapping secret -> { actorId, role }; token values are compared in constant time and never returned or logged.",
+  "roles": {
+    "platform_admin": {
+      "label_zh": "运维管理员",
+      "read_all_admin_endpoints": true,
+      "can_write": true,
+      "can_trigger_jobs": true,
+      "can_propose_gate_changes": true,
+      "can_approve_l1": false,
+      "notes": "May execute operational management and propose gate changes; cannot self-sign R1/R2/R3 boss L1 items."
+    },
+    "auditor": {
+      "label_zh": "只读审计员",
+      "read_all_admin_endpoints": true,
+      "can_write": false,
+      "can_trigger_jobs": false,
+      "can_propose_gate_changes": false,
+      "can_approve_l1": false,
+      "notes": "May read every implemented read-only endpoint and future read views. Any write/planned mutation returns HTTP 403 FORBIDDEN. Receives the same non-secret summaries but never receives raw tokens, keys or HMAC secrets."
+    },
+    "l1_approver": {
+      "label_zh": "老板 L1",
+      "read_all_admin_endpoints": true,
+      "can_write": true,
+      "can_trigger_jobs": true,
+      "can_propose_gate_changes": true,
+      "can_approve_l1": true,
+      "notes": "Sole role with can_approve_l1=true in UI capabilities, but actual L1 human signing still occurs via Feishu signed card / Ed25519 flow, never via an unauthenticated Dashboard button."
+    }
+  },
+  "implemented_read_endpoints": {
+    "methods": [
+      "GET"
+    ],
+    "roles_allowed": [
+      "platform_admin",
+      "auditor",
+      "l1_approver"
+    ],
+    "non_get_on_real_backend": {
+      "auditor": {
+        "status": 403,
+        "code": "FORBIDDEN"
+      },
+      "platform_admin": {
+        "status": 405,
+        "code": "METHOD_NOT_ALLOWED"
+      },
+      "l1_approver": {
+        "status": 405,
+        "code": "METHOD_NOT_ALLOWED"
+      },
+      "rule": "Any authenticated auditor non-GET request under /admin/v1 returns 403 FORBIDDEN before route matching. Non-auditor roles get 403 when outside a planned operation x-roles, and 405 METHOD_NOT_ALLOWED otherwise. Repeated known query keys return 400."
+    }
+  },
+  "planned_operations": [
+    {
+      "method": "POST",
+      "path": "/admin/v1/acceptance/runs",
+      "roles": [
+        "platform_admin",
+        "l1_approver"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/gates/changes",
+      "roles": [
+        "platform_admin",
+        "l1_approver"
+      ],
+      "redline": "R2"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/approvals/{id}/remind",
+      "roles": [
+        "platform_admin",
+        "l1_approver"
+      ],
+      "redline": "REMIND_ONLY"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/identity",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/identity/retire",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/role-grants",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": "POLICY_MAY_REQUIRE_L1"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/role-grants/revoke",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/scoped-tokens",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/scoped-tokens/revoke",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/v1/config/ops",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/system/upgrade",
+      "roles": [
+        "platform_admin",
+        "l1_approver"
+      ],
+      "redline": "R3"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/system/rollback",
+      "roles": [
+        "platform_admin",
+        "l1_approver"
+      ],
+      "redline": "R3"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/v1/system/backup",
+      "roles": [
+        "platform_admin"
+      ],
+      "redline": null
+    },
+    {
+      "method": "GET",
+      "path": "/admin/v1/jobs/{id}",
+      "roles": [
+        "platform_admin",
+        "auditor",
+        "l1_approver"
+      ],
+      "redline": null
+    }
+  ],
+  "real_backend_planned_response": {
+    "role_not_in_operation_roles": {
+      "status": 403,
+      "code": "FORBIDDEN"
+    },
+    "role_in_operation_roles": {
+      "status": 405,
+      "code": "METHOD_NOT_ALLOWED"
+    }
+  },
+  "redlines_l1_human_signoff": {
+    "R1": "Business object signoff/acceptance: always human signer in Feishu signed card (nonce, identity binding). Dashboard and bots must never proxy-sign.",
+    "R2": "Gate criteria, threshold tables, lifecycle promotion or egress rule changes: Dashboard only submits POST /admin/v1/gates/changes to create a versioned proposal. It never becomes effective until boss L1 signs in Feishu and the signed deployment chain applies it.",
+    "R3": "Production upgrade or rollback execution: Dashboard only queues a proposal/job after L1 approval; execution still verifies L1 human signature and runs through the sandboxed upgrade pipeline with backup and automatic rollback guards.",
+    "REMIND_ONLY": "POST /admin/v1/approvals/{id}/remind only sends a reminder card to the pending signer. It never changes approval state, version, or outcome."
+  },
+  "secret_and_privacy_rules": [
+    "Never return admin tokens, bot tokens/keys, Langfuse secret keys or HMAC signatures/keys in any API payload or log.",
+    "Never return DSH prompt raw text or Langfuse trace input/output; ticket summaries cap title/summary at 200 characters.",
+    "seal audit endpoints read trail.jsonl tail only and never expose a record/write trigger."
+  ],
+  "non_get_rule": "Any authenticated auditor non-GET request under /admin/v1 returns 403 FORBIDDEN before route matching. Non-auditor roles get 403 when outside a planned operation x-roles, and 405 METHOD_NOT_ALLOWED otherwise. Repeated known query keys return 400."
+}

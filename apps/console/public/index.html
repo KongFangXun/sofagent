@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sofagent · 一屏</title>
+<style>
+  :root { --line:#d8dde3; --ink:#1b1f24; --dim:#6b7480; --warn:#b3261e; --ok:#1e6b3a; --bg:#f6f7f9; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.55 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+           padding:12px 18px; background:#fff; border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; margin:0; letter-spacing:.02em; }
+  h1 span { color:var(--dim); font-weight:400; margin-left:6px; }
+  input#token { width:240px; padding:4px 8px; border:1px solid var(--line); border-radius:4px; font:inherit; }
+  input#org { width:120px; padding:4px 8px; border:1px solid var(--line); border-radius:4px; font:inherit;
+              color:var(--dim); background:#fbfcfd; }
+  button { font:inherit; padding:4px 12px; border:1px solid var(--line); border-radius:4px;
+           background:#fff; cursor:pointer; }
+  button:hover { background:#eef1f5; }
+  button.sign { border-color:var(--ok); color:var(--ok); }
+  button.sign[disabled] { border-color:var(--line); color:var(--dim); cursor:default; }
+  main { display:grid; grid-template-columns:repeat(auto-fit, minmax(380px, 1fr)); gap:14px; padding:14px 18px 28px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  section > h2 { margin:0; padding:10px 14px; font-size:13px; font-weight:600;
+                 border-bottom:1px solid var(--line); background:#fbfcfd; display:flex; justify-content:space-between; }
+  section > h2 em { font-style:normal; color:var(--dim); font-weight:400; }
+  .block { padding:10px 14px; border-top:1px solid #eef1f4; }
+  .block:first-of-type { border-top:none; }
+  .block h3 { margin:2px 0 8px; font-size:12px; font-weight:600; color:var(--dim);
+              text-transform:uppercase; letter-spacing:.06em; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid #f0f2f5; vertical-align:top; }
+  th { font-weight:500; color:var(--dim); font-size:12px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  code { font:12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color:#333; }
+  .empty { color:var(--dim); font-size:13px; padding:6px 0; }
+  .tag { display:inline-block; padding:0 6px; border-radius:3px; font-size:12px; background:#eef1f5; }
+  .tag.warn { background:#fdecea; color:var(--warn); }
+  .tag.ok { background:#e7f4ec; color:var(--ok); }
+  .preview { color:var(--dim); margin-top:2px; }
+  #msg { margin-left:auto; font-size:12px; color:var(--dim); }
+  #msg.err { color:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>sofagent 一屏<span>只读 API ＋ 签字入口</span></h1>
+  <label for="token">令牌</label>
+  <input id="token" type="password" placeholder="Bearer token（存本机 localStorage）" autocomplete="off">
+  <button id="save-token">记下</button>
+  <label for="org">我（org_id）</label>
+  <input id="org" value="" placeholder="由令牌决定" autocomplete="off" readonly>
+  <button id="reload">刷新</button>
+  <span id="msg"></span>
+</header>
+
+<main>
+  <section id="todo">
+    <h2>待我处理 <em id="todo-count"></em></h2>
+    <div class="block">
+      <h3>待签 · 等我一笔</h3>
+      <div id="todo-sign"></div>
+    </div>
+    <div class="block">
+      <h3>待改 · 被退回的活</h3>
+      <div id="todo-rework"></div>
+    </div>
+  </section>
+
+  <section id="stuck">
+    <h2>卡住了 <em id="stuck-count"></em></h2>
+    <div class="block"><div id="stuck-list"></div></div>
+  </section>
+
+  <section id="running">
+    <h2>在跑 <em id="running-count"></em></h2>
+    <div class="block">
+      <h3>已落交接 · 未被接过</h3>
+      <div id="running-list"></div>
+    </div>
+    <div class="block">
+      <h3>活跃会话</h3>
+      <div id="running-sessions"></div>
+    </div>
+  </section>
+
+  <section id="orphans">
+    <h2>未归属 <em id="orphans-count"></em></h2>
+    <div class="block"><div id="orphans-list"></div></div>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const el = (id) => document.getElementById(id);
+/** 拒因候选：正本在本体，由 /v1/todo 下发；前端只渲染，不硬编码 */
+let REASONS = [];
+const orgInput = el('org');
+const tokenInput = el('token');
+/** 令牌只存本机（localStorage）：本页不做登录流程，也不把令牌写进 URL / 日志 */
+const TOKEN_KEY = 'sofagent.token';
+/** 身份只在请求头：Authorization: Bearer <token>（X-Org-Id 服务端已不认） */
+const token = () => tokenInput.value.trim();
+const authHeaders = (extra) => ({ ...(extra ?? {}), authorization: 'Bearer ' + token() });
+
+function note(text, bad) {
+  const m = el('msg');
+  m.textContent = text;
+  m.className = bad ? 'err' : '';
+}
+
+/** 记住令牌：隐私模式禁用 localStorage 时只当本页有效，不抛 */
+function rememberToken() {
+  try { localStorage.setItem(TOKEN_KEY, token()); } catch { /* 存不了就只在内存里 */ }
+}
+
+/** 表格由数据现建，不用 innerHTML 拼字符串：值一律走 textContent，避免注入 */
+function table(headers, rows, cellRender) {
+  if (rows.length === 0) {
+    const p = document.createElement('div');
+    p.className = 'empty';
+    p.textContent = '（空）';
+    return p;
+  }
+  const t = document.createElement('table');
+  const thead = document.createElement('thead');
+  const tr = document.createElement('tr');
+  for (const h of headers) {
+    const th = document.createElement('th');
+    th.textContent = h.label;
+    if (h.num) th.className = 'num';
+    tr.appendChild(th);
+  }
+  thead.appendChild(tr);
+  t.appendChild(thead);
+  const tbody = document.createElement('tbody');
+  for (const row of rows) {
+    const tr2 = document.createElement('tr');
+    for (const h of headers) {
+      const td = document.createElement('td');
+      if (h.num) td.className = 'num';
+      const v = cellRender(h.key, row);
+      if (v instanceof Node) td.appendChild(v);
+      else td.textContent = v === null || v === undefined ? '—' : String(v);
+      tr2.appendChild(td);
+    }
+    tbody.appendChild(tr2);
+  }
+  t.appendChild(tbody);
+  return t;
+}
+
+function cell(text, tag) {
+  const s = document.createElement('span');
+  s.className = tag ? 'tag ' + tag : 'tag';
+  s.textContent = text;
+  return s;
+}
+
+/** 拒绝：先展开原因，点哪个发哪个——「选原因」本身就是确认动作（一个原因=一步，不叠二次确认） */
+function askReason(item, btn) {
+  if (!token()) { note('先填令牌', true); return; }
+  if (REASONS.length === 0) { note('本体未提供拒因候选', true); return; }
+  const box = document.createElement('span');
+  box.className = 'reasons';
+  for (const r of REASONS) {
+    const b = document.createElement('button');
+    b.className = 'reject';
+    b.textContent = r.label;
+    b.addEventListener('click', () => sendReject(item, r.code, box));
+    box.append(b);
+  }
+  btn.replaceWith(box);
+}
+
+/** 拒绝：POST /v1/reject，身份只在请求头（Bearer）；body 只带 approval_id / reason_code / version */
+async function sendReject(item, code, box) {
+  if (!token()) { note('先填令牌', true); return; }
+  for (const b of box.querySelectorAll('button')) b.disabled = true;
+  try {
+    const res = await fetch('/v1/reject', {
+      method: 'POST',
+      headers: authHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ approval_id: item.approval_id, reason_code: code, version: item.version }),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      note(`HTTP ${res.status} · ${body?.error?.code ?? '?'} · ${body?.error?.message ?? ''}`, true);
+      for (const b of box.querySelectorAll('button')) b.disabled = false;
+      return;
+    }
+    const msg = `已拒绝 · ${item.object_ref} · ${code} · v${body.version}`;
+    note(msg);
+    box.replaceChildren(document.createTextNode(code));
+    load(msg);
+  } catch (e) {
+    for (const b of box.querySelectorAll('button')) b.disabled = false;
+    note('请求失败：' + e.message, true);
+  }
+}
+
+/** 签字：POST /v1/sign，身份只在请求头（Bearer）；body 只带 approval_id / outcome / version */
+async function doSign(item, btn) {
+  if (!token()) { note('先填令牌', true); return; }
+  btn.disabled = true;
+  btn.textContent = '提交中';
+  try {
+    const res = await fetch('/v1/sign', {
+      method: 'POST',
+      headers: authHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ approval_id: item.approval_id, outcome: 'accept', version: item.version }),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      note(`HTTP ${res.status} · ${body?.error?.code ?? '?'} · ${body?.error?.message ?? ''}`, true);
+      btn.disabled = false;
+      btn.textContent = '签收';
+      return;
+    }
+    const msg = `已签收 · ${body.object_ref} → ${body.state} · v${body.version}`;
+    note(msg);
+    load(msg);
+  } catch (e) {
+    note('请求失败：' + e.message, true);
+    btn.disabled = false;
+    btn.textContent = '签收';
+  }
+}
+
+function renderTodo(data) {
+  REASONS = data.reject_reasons ?? [];
+  const sign = data.sign ?? [];
+  const rework = data.rework ?? [];
+  el('todo-count').textContent = `待签 ${sign.length} · 待改 ${rework.length}`;
+
+  el('todo-sign').replaceChildren(
+    table(
+      [
+        // 补「标题」列（单据的 title，人看的；没标题回落编号）；原「对象」列头改「单据」——它本来就是一张单据
+        { key: 'title', label: '标题' },
+        { key: 'object_ref', label: '单据' },
+        { key: 'state', label: '状态' },
+        { key: 'version', label: 'v', num: true },
+        { key: 'reason', label: '来由' },
+        { key: 'act', label: '' },
+      ],
+      sign,
+      (k, row) => {
+        if (k === 'title') return row.title || row.object_ref;
+        if (k === 'reason') {
+          // 丙线预演行（0132）：服务端已按共享正本成形 preview_line；无数据该行不下发，整行省略
+          const box = document.createElement('span');
+          box.textContent = row.request_reason;
+          if (row.preview_line) {
+            const p = document.createElement('div');
+            p.className = 'preview';
+            p.textContent = row.preview_line;
+            box.appendChild(p);
+          }
+          return box;
+        }
+        if (k === 'act') {
+          const box = document.createElement('span');
+          const ok = document.createElement('button');
+          ok.className = 'sign';
+          ok.textContent = '签收';
+          ok.addEventListener('click', () => doSign(row, ok));
+          const no = document.createElement('button');
+          no.className = 'reject';
+          no.textContent = '拒绝';
+          no.addEventListener('click', () => askReason(row, no));
+          box.append(ok, no);
+          return box;
+        }
+        return row[k];
+      }
+    )
+  );
+
+  el('todo-rework').replaceChildren(
+    table(
+      [
+        { key: 'object_ref', label: '对象' },
+        { key: 'state', label: '状态' },
+        { key: 'reason_code', label: '退回码' },
+        { key: 'summary', label: '退回说明' },
+        { key: 'rejected_at', label: '退回于' },
+      ],
+      rework,
+      (k, row) => row[k]
+    )
+  );
+}
+
+function renderStuck(data) {
+  const items = data.items ?? [];
+  el('stuck-count').textContent = `${items.length} 件超 24h`;
+  el('stuck-list').replaceChildren(
+    table(
+      [
+        { key: 'object_ref', label: '对象' },
+        { key: 'state', label: '状态' },
+        { key: 'holder', label: '持有者' },
+        { key: 'idle_hours', label: '停滞(h)', num: true },
+      ],
+      items,
+      (k, row) => (k === 'holder' ? cell(row.holder, 'warn') : row[k])
+    )
+  );
+}
+
+function renderRunning(data) {
+  const items = data.undispatched ?? [];
+  el('running-count').textContent = `待派发 ${items.length} · 会话 ${data.live_sessions}`;
+  el('running-list').replaceChildren(
+    table(
+      [
+        { key: 'object_ref', label: '对象' },
+        { key: 'to', label: '去往' },
+        { key: 'state_after', label: '落到的状态' },
+        { key: 'version_after', label: 'v', num: true },
+        { key: 'ts', label: '交接于' },
+      ],
+      items,
+      (k, row) => (k === 'to' ? `${row.to_kind}:${row.to_ref}` : row[k])
+    )
+  );
+  el('running-sessions').replaceChildren(
+    table(
+      [{ key: 'n', label: 'ended_at 为空的会话', num: true }],
+      [{ n: data.live_sessions }],
+      (k, row) => row[k]
+    )
+  );
+}
+
+function renderOrphans(data) {
+  const items = data.items ?? [];
+  el('orphans-count').textContent = `${items.length} 个认不出 bot`;
+  el('orphans-list').replaceChildren(
+    table(
+      [
+        { key: 'dsh_session_id', label: '会话' },
+        { key: 'cwd', label: '目录' },
+        { key: 'started_at', label: '开始于' },
+      ],
+      items,
+      (k, row) => (k === 'dsh_session_id' ? cell(row[k], 'warn') : row[k])
+    )
+  );
+}
+
+async function getJson(url) {
+  const res = await fetch(url, { headers: authHeaders() });
+  const body = await res.json();
+  if (!res.ok) throw new Error(`HTTP ${res.status} · ${body?.error?.code ?? '?'} ${body?.error?.message ?? ''}`);
+  return body;
+}
+
+async function load(keepMsg = null) {
+  if (!token()) { note('先在上方填令牌（Bearer token）', true); return; }
+  const keep = typeof keepMsg === 'string' && keepMsg.length > 0 ? keepMsg : null;
+  if (!keep) note('读取中…'); else note(keep);
+  try {
+    // /v1/todo 不带 ?org=：org 由服务端从 token 的 claims 取（query 只许等于本人）
+    const [todoData, stuckData, runningData, orphanData] = await Promise.all([
+      getJson('/v1/todo'),
+      getJson('/v1/stuck'),
+      getJson('/v1/running'),
+      getJson('/v1/orphans'),
+    ]);
+    renderTodo(todoData);
+    renderStuck(stuckData);
+    renderRunning(runningData);
+    renderOrphans(orphanData);
+    const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    note(keep ? `${keep}（已刷新 ${ts}）` : `更新于 ${ts}`);
+  } catch (e) {
+    note('读取失败：' + e.message, true);
+  }
+}
+
+el('reload').addEventListener('click', () => load());
+el('save-token').addEventListener('click', () => { rememberToken(); load(); });
+tokenInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { rememberToken(); load(); } });
+orgInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+try { tokenInput.value = localStorage.getItem(TOKEN_KEY) ?? ''; } catch { /* 隐私模式：手填 */ }
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "generated_from": "官方 export.mjs 正本导出（source_digest=f4336d24efc22593840091a1f6a3904efb97cec040afe136bb4f42cc1537e3ab）+ OPC 运行时映射（build-runtime.mjs）",
+  "objects": [
+    {
+      "object_id": "tech-dev",
+      "name": "技术开发对象（存量兼容）",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    },
+    {
+      "object_id": "dev-task",
+      "name": "研发迭代任务",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    },
+    {
+      "object_id": "release-batch",
+      "name": "版本发布批次",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    },
+    {
+      "object_id": "rule-change",
+      "name": "判据与规则变更提案",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "action_id": "reroute",
+      "from_states": [
+        "misrouted",
+        "draft"
+      ],
+      "to_state": "assigned",
+      "sign": false,
+      "when": "工单 category_mismatch=True 时改派到三线",
+      "to": {
+        "bots": [
+          "b.triage"
+        ],
+        "orgs": []
+      }
+    },
+    {
+      "action_id": "submit",
+      "from_states": [
+        "assigned",
+        "draft"
+      ],
+      "to_state": "pending_sign",
+      "sign": false,
+      "when": "处理完成且发票齐全时提交签字",
+      "to": {
+        "bots": [],
+        "orgs": [
+          "u1",
+          "u2"
+        ]
+      }
+    },
+    {
+      "action_id": "reject",
+      "from_states": [
+        "pending_sign"
+      ],
+      "to_state": "assigned",
+      "sign": false,
+      "when": "判据不成立或缺件时退回上一环",
+      "to": {
+        "bots": [],
+        "orgs": []
+      }
+    },
+    {
+      "action_id": "approve",
+      "from_states": [
+        "pending_sign"
+      ],
+      "to_state": "closed",
+      "sign": true,
+      "when": "签字人确认结论",
+      "to": {
+        "bots": [],
+        "orgs": []
+      }
+    }
+  ],
+  "transitions": [
+    {
+      "object_id": "tech-dev",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    },
+    {
+      "object_id": "dev-task",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    },
+    {
+      "object_id": "release-batch",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    },
+    {
+      "object_id": "rule-change",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "cas_version",
+      "when": "expected_version 必须等于 object_state.version",
+      "else_code": "STATE_CONFLICT"
+    },
+    {
+      "id": "signer_grant",
+      "when": "approval.signer_org_id 等于调用者，且该域 role_grant 有 signer 或 admin",
+      "else_code": "PERMISSION_DENIED"
+    },
+    {
+      "id": "reject_to_prev",
+      "when": "verdict=reject 时 to 只能是 prev，由服务端解析上一环",
+      "else_code": "INVALID_ARG"
+    }
+  ],
+  "reject_reasons": [
+    {
+      "code": "TESTS_FAIL",
+      "label": "测试未通过"
+    },
+    {
+      "code": "REVIEW_FAIL",
+      "label": "代码审查未通过"
+    },
+    {
+      "code": "DOC_DRIFT",
+      "label": "文档与实现漂移"
+    },
+    {
+      "code": "SCOPE_OUT",
+      "label": "超出任务范围"
+    },
+    {
+      "code": "WIRING_UNREG",
+      "label": "接线未注册或未挂载"
+    },
+    {
+      "code": "ONTO_CONFLICT",
+      "label": "本体或规则冲突"
+    },
+    {
+      "code": "NEED_PROOF",
+      "label": "缺少可复核证据"
+    },
+    {
+      "code": "SIGNER_REJECTED",
+      "label": "签字人拒绝（通用/未细分）"
+    }
+  ],
+  "relations": [
+    {
+      "name": "归属批次",
+      "from": "dev-task",
+      "to": "release-batch",
+      "meaning": "研发迭代任务归入发版批次统一验门禁",
+      "bidirectional": true,
+      "maintainer": "发布负责人角色"
+    },
+    {
+      "name": "判据约束",
+      "from": "rule-change",
+      "to": "dev-task",
+      "meaning": "判据提案签收生效后约束研发送审口径",
+      "bidirectional": true,
+      "maintainer": "域所有者"
+    },
+    {
+      "name": "类型兼容",
+      "from": "tech-dev",
+      "to": "dev-task",
+      "meaning": "存量 tech-dev 沿用 dev-task 同一组状态与门禁",
+      "bidirectional": false,
+      "maintainer": "域所有者"
+    }
+  ]
+}

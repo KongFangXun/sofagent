@@ -1,0 +1,1 @@
+{"criterion_id":"c-reject","criterion_version":1,"primitive":"noul","question":"交接动作是否为 reject","match":["\"action_id\":\"reject\""],"threshold_ref":"t1"}

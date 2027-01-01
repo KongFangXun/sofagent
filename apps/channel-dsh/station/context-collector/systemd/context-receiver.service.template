@@ -1,0 +1,29 @@
+[Unit]
+Description=SofAgent Context Inbox Receiver (loopback only, pending_review inbox)
+After=network.target
+
+[Service]
+Type=simple
+# 专用系统低权限用户；部署前先执行：
+# useradd --system --no-create-home --shell /usr/sbin/nologin sofagent-context
+# install -d -m 0700 -o sofagent-context -g sofagent-context /var/lib/sofagent/context-inbox
+User=sofagent-context
+Group=sofagent-context
+WorkingDirectory=/opt/sofagent
+Environment=CONTEXT_INGEST_DATA_DIR=/var/lib/sofagent/context-inbox
+Environment=CONTEXT_INGEST_PORT=13092
+# env 文件内写 CONTEXT_INGEST_TOKEN=<至少16位随机密钥>；保持 root 0600，由 systemd 读取注入进程环境（用户无需读文件）
+EnvironmentFile=/etc/sofagent/context-receiver.env
+ExecStart=/usr/local/bin/node /opt/sofagent/apps/channel-dsh/station/context-collector/receiver.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sofagent/context-inbox
+ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

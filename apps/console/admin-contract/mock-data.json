@@ -1,0 +1,515 @@
+{
+  "responses": {
+    "/admin/v1/health": {
+      "status": "ok",
+      "viewer": {
+        "role": "platform_admin",
+        "actor_id": "mock-ops-01",
+        "can_approve_l1": false,
+        "read_only": true
+      },
+      "databases": {
+        "console": {
+          "available": true,
+          "source_mtime": "2026-12-30T07:59:00.000Z"
+        },
+        "dsh": {
+          "available": true,
+          "source_mtime": "2026-12-30T07:59:00.000Z"
+        },
+        "s1a": {
+          "available": true,
+          "source_mtime": "2026-12-30T07:59:00.000Z"
+        }
+      },
+      "systemd": [
+        {
+          "unit": "dsh-superagent",
+          "status": "active"
+        },
+        {
+          "unit": "station-ledger-bridge",
+          "status": "active"
+        },
+        {
+          "unit": "sofagent-console",
+          "status": "active"
+        },
+        {
+          "unit": "station-egress-gate",
+          "status": "active"
+        }
+      ],
+      "endpoints": {
+        "dsh": {
+          "port_reachable": true,
+          "status": "port_reachable",
+          "note": "tcp_port_probe_only_not_app_health"
+        },
+        "egress_gate": {
+          "status": "http_responded",
+          "http_status": 200,
+          "healthy": true
+        },
+        "agent_http": {
+          "status": "http_responded",
+          "http_status": 200,
+          "healthy": true
+        },
+        "langfuse": {
+          "status": "http_responded",
+          "http_status": 200,
+          "healthy": true
+        }
+      }
+    },
+    "/admin/v1/acceptance/latest": {
+      "available": true,
+      "summary": "SUMMARY | 真实通过 15 · 部分通过 1 · not-measured 1 · FAIL 0 · 基线已记 0",
+      "reported_count": 17,
+      "version": {
+        "available": true,
+        "fields": {
+          "version": "0.4.0-rc.1",
+          "channel": "stable-mock",
+          "eval.mode": "hybrid"
+        }
+      },
+      "items": [
+        {
+          "id": "A-01",
+          "status": "pass",
+          "raw_status": "真实通过",
+          "detail": "三服务 active (3/3)"
+        },
+        {
+          "id": "A-02",
+          "status": "pass",
+          "raw_status": "真实通过",
+          "detail": "VERSION fields complete"
+        },
+        {
+          "id": "A-06",
+          "status": "partial",
+          "raw_status": "部分通过",
+          "detail": "Awaiting new human message in window (mock)"
+        }
+      ]
+    },
+    "/admin/v1/tickets": {
+      "available": true,
+      "truncated": false,
+      "items": [
+        {
+          "id": "tk-demo-001",
+          "title": "整理本周渠道反馈摘要",
+          "createdAt": "2026-12-30T08:00:00.000Z",
+          "updatedAt": "2026-12-30T08:12:00.000Z",
+          "ended": false,
+          "state": "running",
+          "reportState": null,
+          "summary": null
+        },
+        {
+          "id": "tk-demo-002",
+          "title": "核对交接原因码完整性",
+          "createdAt": "2026-12-30T07:30:00.000Z",
+          "updatedAt": "2026-12-30T07:45:00.000Z",
+          "ended": true,
+          "state": "ended",
+          "reportState": "ready",
+          "summary": "已完成核对，退回项原因码齐全（mock 摘要）。"
+        },
+        {
+          "id": "tk-demo-003",
+          "title": "生成本周复盘候选稿",
+          "createdAt": "2026-12-29T09:00:00.000Z",
+          "updatedAt": "2026-12-29T09:20:00.000Z",
+          "ended": false,
+          "state": "blocked",
+          "reportState": "failed",
+          "summary": "门控退回一次，等待返工（mock）。"
+        }
+      ]
+    },
+    "/admin/v1/tickets/{id}": {
+      "available": true,
+      "id": "tk-demo-001",
+      "title": "整理本周渠道反馈摘要",
+      "createdAt": "2026-12-30T08:00:00.000Z",
+      "updatedAt": "2026-12-30T08:12:00.000Z",
+      "ended": false,
+      "state": "running",
+      "reportState": null,
+      "summary": null,
+      "bridge_cursor": {
+        "mode": "live",
+        "step": "s1a_running",
+        "taskId": "s1a-task-0001",
+        "reworkCount": 0,
+        "lastAlert": {
+          "ok": true
+        }
+      },
+      "console_db": {
+        "available": true
+      },
+      "task_link": {
+        "dsh_session_id": "worker-tk-demo-001",
+        "domain_id": "dom-demo",
+        "task_id": "s1a-task-0001",
+        "linked_at": "2026-12-30T08:01:00.000Z"
+      },
+      "object_state": [
+        {
+          "object_ref": "obj-demo-001",
+          "domain_id": "dom-demo",
+          "object_type": "tech-dev",
+          "title": "反馈摘要单",
+          "state": "in_review",
+          "version": 2,
+          "holder_kind": "org",
+          "holder_ref": "org-lead-01",
+          "updated_at": "2026-12-30T08:10:00.000Z"
+        }
+      ],
+      "handoff_record": [
+        {
+          "receipt_id": "hf-demo-001",
+          "seq": 11,
+          "task_id": "s1a-task-0001",
+          "object_ref": "obj-demo-001",
+          "verdict": "pass",
+          "summary": "交接至审核人（mock）",
+          "ts": "2026-12-30T08:09:00.000Z"
+        }
+      ],
+      "approval": [
+        {
+          "approval_id": "ap-demo-001",
+          "seq": 5,
+          "domain_id": "dom-demo",
+          "target_id": "s1a-task-0001",
+          "signer_org_id": "org-boss-l1",
+          "requested_at": "2026-12-30T08:10:30.000Z",
+          "outcome": null,
+          "state": "pending",
+          "created_at": "2026-12-30T08:10:30.000Z"
+        }
+      ],
+      "bridge_state_available": true
+    },
+    "/admin/v1/objects": {
+      "available": true,
+      "items": [
+        {
+          "object_ref": "obj-demo-001",
+          "domain_id": "dom-demo",
+          "object_type": "tech-dev",
+          "title": "反馈摘要单",
+          "state": "in_review",
+          "version": 2,
+          "holder_kind": "org",
+          "holder_ref": "org-lead-01",
+          "updated_at": "2026-12-30T08:10:00.000Z"
+        },
+        {
+          "object_ref": "obj-demo-002",
+          "domain_id": "dom-demo",
+          "object_type": "tech-dev",
+          "title": "复盘候选单",
+          "state": "draft",
+          "version": 1,
+          "holder_kind": "bot",
+          "holder_ref": "bot-worker-02",
+          "updated_at": "2026-12-30T07:20:00.000Z"
+        }
+      ]
+    },
+    "/admin/v1/approvals": {
+      "available": true,
+      "items": [
+        {
+          "approval_id": "ap-demo-001",
+          "seq": 5,
+          "domain_id": "dom-demo",
+          "kind": "sign",
+          "target_kind": "task",
+          "target_id": "s1a-task-0001",
+          "signer_org_id": "org-boss-l1",
+          "requested_at": "2026-12-30T08:10:30.000Z",
+          "outcome": null,
+          "state": "pending",
+          "created_at": "2026-12-30T08:10:30.000Z"
+        },
+        {
+          "approval_id": "ap-demo-002",
+          "seq": 4,
+          "domain_id": "dom-demo",
+          "kind": "sign",
+          "target_kind": "task",
+          "target_id": "s1a-task-0002",
+          "signer_org_id": "org-lead-01",
+          "requested_at": "2026-12-29T06:00:00.000Z",
+          "outcome": "accept",
+          "state": "decided",
+          "decided_at": "2026-12-29T06:12:00.000Z",
+          "created_at": "2026-12-29T06:00:00.000Z"
+        }
+      ]
+    },
+    "/admin/v1/handoffs": {
+      "available": true,
+      "items": [
+        {
+          "receipt_id": "hf-demo-001",
+          "seq": 11,
+          "domain_id": "dom-demo",
+          "task_id": "s1a-task-0001",
+          "object_ref": "obj-demo-001",
+          "from_kind": "bot",
+          "from_ref": "bot-worker-01",
+          "to_kind": "org",
+          "to_ref": "org-lead-01",
+          "verdict": "pass",
+          "summary": "初稿完成移交审核（mock）",
+          "version_before": 1,
+          "version_after": 2,
+          "state_before": "draft",
+          "state_after": "in_review",
+          "ts": "2026-12-30T08:09:00.000Z"
+        }
+      ]
+    },
+    "/admin/v1/gates/judgments": {
+      "available": true,
+      "items": [
+        {
+          "id": "jd-demo-001",
+          "ts": "2026-12-30T08:05:00.000Z",
+          "created_at": "2026-12-30T08:05:00.000Z",
+          "task_id": "s1a-task-0001",
+          "criterion_id": "c-reject",
+          "criterion_version": "2",
+          "primitive": "noul",
+          "verdict": "pass",
+          "action": "self_answer",
+          "provider": "local-gate-mock",
+          "threshold_table_version": 3
+        },
+        {
+          "id": "jd-demo-002",
+          "ts": "2026-12-30T07:58:00.000Z",
+          "created_at": "2026-12-30T07:58:00.000Z",
+          "task_id": "s1a-task-0002",
+          "criterion_id": "egress-risk",
+          "criterion_version": "1",
+          "primitive": "score",
+          "verdict": "abstain",
+          "action": "ask",
+          "provider": "local-gate-mock",
+          "threshold_table_version": 3
+        }
+      ]
+    },
+    "/admin/v1/gates/criteria": {
+      "available": true,
+      "total_files": 2,
+      "items": [
+        {
+          "file": "action-reject.json",
+          "criterion_id": "c-reject",
+          "criterion_version": "2",
+          "primitive": "noul",
+          "question": "本次退回是否缺少具体原因码或证据说明？（mock 截断示例）",
+          "threshold_ref": "t2-mock-reject"
+        },
+        {
+          "file": "egress-risk.json",
+          "criterion_id": "egress-risk",
+          "criterion_version": "1",
+          "primitive": "score",
+          "question": "外发内容是否包含超出授权范围的信息？",
+          "threshold_ref": "t2-mock-egress"
+        }
+      ]
+    },
+    "/admin/v1/gates/thresholds": {
+      "available": true,
+      "s1a": {
+        "available": true,
+        "items": [
+          {
+            "id": "tbl-main",
+            "version": 3,
+            "tenant_id": "t-default",
+            "reviewed_at": "2026-12-28T00:00:00.000Z",
+            "retired_at": null,
+            "rejected_at": null,
+            "status": "reviewed"
+          },
+          {
+            "id": "tbl-main",
+            "version": 2,
+            "tenant_id": "t-default",
+            "reviewed_at": "2026-12-20T00:00:00.000Z",
+            "retired_at": "2026-12-28T00:00:00.000Z",
+            "rejected_at": null,
+            "status": "retired"
+          }
+        ]
+      },
+      "egress": {
+        "available": true,
+        "table_version": 1,
+        "lifecycle": "reviewed",
+        "max_score": 0.6,
+        "has_signoff": true,
+        "effective_at": "2026-12-28T00:00:00.000Z",
+        "entry_count": 1
+      }
+    },
+    "/admin/v1/identity": {
+      "available": true,
+      "items": [
+        {
+          "im_source": "feishu",
+          "im_userid": "ou_mock_alice",
+          "domain_id": "dom-demo",
+          "org_id": "org-lead-01",
+          "created_at": "2026-12-01T00:00:00.000Z",
+          "retired_at": null,
+          "active": true
+        },
+        {
+          "im_source": "manual",
+          "im_userid": "wechat:wx_old_01",
+          "domain_id": "dom-demo",
+          "org_id": "org-retired-01",
+          "created_at": "2026-11-01T00:00:00.000Z",
+          "retired_at": "2026-12-20T00:00:00.000Z",
+          "active": false
+        }
+      ]
+    },
+    "/admin/v1/role-grants": {
+      "available": true,
+      "items": [
+        {
+          "org_id": "org-lead-01",
+          "domain_id": "dom-demo",
+          "role": "signer",
+          "granted_at": "2026-12-01T00:00:00.000Z",
+          "granted_by": "platform-bootstrap",
+          "revoked_at": null,
+          "active": true
+        },
+        {
+          "org_id": "org-temp-02",
+          "domain_id": "dom-demo",
+          "role": "viewer",
+          "granted_at": "2026-12-02T00:00:00.000Z",
+          "granted_by": "platform-bootstrap",
+          "revoked_at": "2026-12-25T00:00:00.000Z",
+          "active": false
+        }
+      ]
+    },
+    "/admin/v1/bots": {
+      "available": true,
+      "items": [
+        {
+          "binding_id": "bind-demo-01",
+          "domain_id": "dom-demo",
+          "bot_id": "bot-worker-01",
+          "owner_org_id": "org-lead-01",
+          "status": "active",
+          "retired_at": null,
+          "created_at": "2026-12-01T00:00:00.000Z"
+        }
+      ]
+    },
+    "/admin/v1/audit/status": {
+      "available": true,
+      "mode": "tail_window_read_only",
+      "window_limit": 5000,
+      "sample_records": 420,
+      "record_count": 38,
+      "check_count": 360,
+      "other_action_count": 22,
+      "last_record_ts": "2026-12-30T08:11:00.000Z",
+      "height": 4200,
+      "tail_truncated": false,
+      "file_size": 1048576,
+      "total_records": 420
+    },
+    "/admin/v1/audit/events": {
+      "available": true,
+      "sample_window": true,
+      "items": [
+        {
+          "seq": 4200,
+          "ts": "2026-12-30T08:11:00.000Z",
+          "surface": "output",
+          "action": "check",
+          "verdict": "pass",
+          "taskId": "s1a-task-0001",
+          "subject": "handoff-summary"
+        },
+        {
+          "seq": 4198,
+          "ts": "2026-12-30T08:10:30.000Z",
+          "surface": "approval",
+          "action": "record",
+          "verdict": "pass",
+          "taskId": "s1a-task-0001",
+          "subject": "approval-requested"
+        }
+      ]
+    },
+    "/admin/v1/observability/summary": {
+      "available": true,
+      "sample_window": "latest_50_traces_sample_not_full_coverage",
+      "sample_size": 50,
+      "trace_count": 50,
+      "reported_total": 1280,
+      "turn_trace_count": 31,
+      "station_bridge_business_count": 18,
+      "probe_trace_count": 4
+    },
+    "/admin/v1/observability/traces": {
+      "available": true,
+      "ticket_id": "tk-demo-001",
+      "sample_window": "up_to_50_matching_trace_metadata_only",
+      "items": [
+        {
+          "id": "tr-mock-0001",
+          "name": "station-bridge tk-demo-001",
+          "timestamp": "2026-12-30T08:04:00.000Z",
+          "sessionId": "worker-tk-demo-001",
+          "tags": [
+            "station-bridge",
+            "live"
+          ]
+        },
+        {
+          "id": "tr-mock-0002",
+          "name": "turn",
+          "timestamp": "2026-12-30T08:05:00.000Z",
+          "sessionId": "worker-tk-demo-001",
+          "tags": [
+            "station-bridge"
+          ]
+        }
+      ]
+    },
+    "/admin/v1/jobs/{id}": {
+      "job_id": "job-mock-001",
+      "kind": "upgrade",
+      "state": "running",
+      "progress": 45,
+      "created_at": "2026-12-30T08:00:00.000Z",
+      "finished_at": null
+    }
+  }
+}

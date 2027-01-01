@@ -1,0 +1,23 @@
+{
+  "name": "cordis-plugin-sofagent-main",
+  "version": "1.0.0",
+  "description": "主仓工具集转发（seam: non-seam:tool-set）——桥接 MCP 5 工具：get_object / create_object / handoff / precheck / todo",
+  "main": "dist/index.js",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "sofagent": {
+    "type": "dsh-plugin",
+    "family": "cordis",
+    "seam": "non-seam:tool-set",
+    "seamSemantics": "非宿主事件接入（工具集）——只转发主仓 MCP 壳 5 个工具入口，不订阅宿主事件、不做本体对错判定；审批签署只走飞书审批卡"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

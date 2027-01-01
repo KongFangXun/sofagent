@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["default", "providers"],
+  "properties": {
+    "default": { "type": "string", "minLength": 1 },
+    "fallback": { "type": "string", "minLength": 1 },
+    "providers": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "baseUrl", "model", "rateLimit"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["openai-compat", "local-s1m", "local-http"] },
+          "protocol": { "type": "string", "enum": ["openai", "systemone"] },
+          "baseUrl": { "type": "string", "minLength": 1, "pattern": "^https?://" },
+          "model": { "type": "string", "minLength": 1 },
+          "apiKeyEnv": { "type": "string", "minLength": 1 },
+          "timeoutMs": { "type": "integer", "minimum": 1 },
+          "rateLimit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rpm", "concurrency"],
+            "properties": {
+              "rpm": { "type": "integer", "minimum": 1 },
+              "concurrency": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

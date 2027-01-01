@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "generated_from": "正本导出（ontology）+ ontology-map",
+  "objects": [
+    {
+      "object_id": "tech-dev",
+      "name": "技术开发对象（新单）",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    },
+    {
+      "object_id": "legacy",
+      "name": "存量对象（迁移前无类型）",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "action_id": "reroute",
+      "object_id": "tech-dev",
+      "from_states": [
+        "misrouted",
+        "draft"
+      ],
+      "to_state": "assigned",
+      "sign": false,
+      "when": "工单 category_mismatch=True 时改派到三线",
+      "to": {
+        "bots": [
+          "b.triage"
+        ],
+        "orgs": []
+      }
+    },
+    {
+      "action_id": "submit",
+      "object_id": "tech-dev",
+      "from_states": [
+        "assigned",
+        "draft"
+      ],
+      "to_state": "pending_sign",
+      "sign": false,
+      "when": "处理完成且发票齐全时提交签字",
+      "to": {
+        "bots": [],
+        "orgs": [
+          "u1",
+          "u2"
+        ]
+      }
+    },
+    {
+      "action_id": "reject",
+      "object_id": "tech-dev",
+      "from_states": [
+        "pending_sign"
+      ],
+      "to_state": "assigned",
+      "sign": false,
+      "when": "判据不成立或缺件时退回上一环",
+      "to": {
+        "bots": [],
+        "orgs": []
+      }
+    },
+    {
+      "action_id": "approve",
+      "object_id": "tech-dev",
+      "from_states": [
+        "pending_sign"
+      ],
+      "to_state": "closed",
+      "sign": true,
+      "when": "签字人确认结论",
+      "to": {
+        "bots": [],
+        "orgs": []
+      }
+    }
+  ],
+  "transitions": [
+    {
+      "object_id": "tech-dev",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "reroute",
+      "from": "misrouted",
+      "to": "assigned"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "reroute",
+      "from": "draft",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "submit",
+      "from": "assigned",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "submit",
+      "from": "draft",
+      "to": "pending_sign"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "reject",
+      "from": "pending_sign",
+      "to": "assigned"
+    },
+    {
+      "object_id": "tech-dev",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    },
+    {
+      "object_id": "legacy",
+      "action_id": "approve",
+      "from": "pending_sign",
+      "to": "closed"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "cas_version",
+      "when": "expected_version 必须等于 object_state.version",
+      "else_code": "STATE_CONFLICT"
+    },
+    {
+      "id": "signer_grant",
+      "when": "approval.signer_org_id 等于调用者，且该域 role_grant 有 signer 或 admin",
+      "else_code": "PERMISSION_DENIED"
+    },
+    {
+      "id": "reject_to_prev",
+      "when": "verdict=reject 时 to 只能是 prev，由服务端解析上一环",
+      "else_code": "INVALID_ARG"
+    }
+  ],
+  "reject_reasons": [
+    {
+      "code": "MISSING_DOC",
+      "label": "材料不全"
+    },
+    {
+      "code": "AMOUNT_MISMATCH",
+      "label": "金额对不上"
+    },
+    {
+      "code": "WRONG_OWNER",
+      "label": "该找别人"
+    },
+    {
+      "code": "NOT_MY_SCOPE",
+      "label": "不属我职责"
+    },
+    {
+      "code": "SIGNER_REJECTED",
+      "label": "签字人拒绝"
+    }
+  ]
+}

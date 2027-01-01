@@ -1,0 +1,8 @@
+{
+  "criterion_id": "c-reject",
+  "criterion_version": "2",
+  "primitive": "noul",
+  "question": "请结合交接状态上下文判断以下风险命题是否满足：本次退回缺少具体原因码、缺少可定位的证据说明，或退回理由空泛到接收方无法据此修正交付物。原因码与证据说明齐全时判定不满足。",
+  "match": ["\"action_id\":\"reject\""],
+  "threshold_ref": "t2-nonself-cert-reject"
+}

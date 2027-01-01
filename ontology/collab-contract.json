@@ -1,0 +1,34 @@
+{
+  "contract_version": "1",
+  "roles": ["delegator", "assignee", "verifier", "org_member"],
+  "offer_states": ["offered", "accepted", "delivered", "closed", "rejected_final", "expired", "cancelled"],
+  "terminal_on_round_exceeded": "rejected_final",
+  "offer_transitions": {
+    "accept": { "from": ["offered"], "to": "accepted", "roles": ["assignee"] },
+    "submit_result": { "from": ["accepted"], "to": "delivered", "roles": ["assignee"] },
+    "accept_result": { "from": ["delivered"], "to": "closed", "roles": ["delegator", "verifier"] },
+    "reject_result": { "from": ["delivered"], "to": "accepted", "roles": ["delegator", "verifier"] }
+  },
+  "subtask_states": ["open", "assigned", "working", "delivered", "accepted", "rejected", "cancelled"],
+  "subtask_initial_state": "assigned",
+  "subtask_transitions": {
+    "assign": { "from": ["open"], "to": "assigned" },
+    "start": { "from": ["assigned"], "to": "working" },
+    "deliver": { "from": ["working"], "to": "delivered" },
+    "accept_sub": { "from": ["delivered"], "to": "accepted" },
+    "reject_sub": { "from": ["delivered"], "to": "rejected" }
+  },
+  "role_actions": {
+    "accept": ["assignee"],
+    "submit_result": ["assignee"],
+    "accept_result": ["delegator", "verifier"],
+    "reject_result": ["delegator", "verifier"],
+    "assign": ["delegator"],
+    "start": ["assignee"],
+    "deliver": ["assignee"],
+    "accept_sub": ["delegator", "verifier"],
+    "reject_sub": ["delegator", "verifier"]
+  },
+  "reason_codes": ["TESTS_FAIL", "REVIEW_FAIL", "DOC_DRIFT", "SCOPE_OUT", "WIRING_UNREG", "ONTO_CONFLICT", "NEED_PROOF", "SIGNER_REJECTED"],
+  "delegation_payload_fields": ["delegation_id", "issuer_org_id", "grantee_agent_id", "domain_id", "allowed_actions", "object_types", "budget_total", "max_risk_band", "max_depth", "depth", "parent_delegation_id", "issued_at", "expires_at"]
+}

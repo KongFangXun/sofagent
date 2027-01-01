@@ -1,0 +1,8 @@
+{
+  "criterion_id": "c-submit",
+  "criterion_version": "2",
+  "primitive": "noul",
+  "question": "请结合交接状态上下文判断以下风险命题是否满足：本次交付说明缺少可核验的交付证据锚点（测试结论、commit 标识或文件变更范围），或自述存在未解决的阻断错误、测试未通过即交付。证据锚点齐全且无阻断缺陷时判定不满足。",
+  "match": ["\"action_id\":\"submit\""],
+  "threshold_ref": "t2-nonself-cert-submit"
+}

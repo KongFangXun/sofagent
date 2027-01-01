@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "sofagent": {
+      "command": "node",
+      "args": [
+        "{{REPO_ROOT}}/apps/mcp/server.mjs"
+      ],
+      "env": {
+        "SOFAGENT_API_BASE": "{{SOFAGENT_API_BASE}}"
+      }
+    }
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "domain": "sofagent",
+  "contract_version": "1",
+  "meta": {
+    "generated_at": "2026-12-30T00:00:00Z",
+    "source_digest": "f4336d24efc22593840091a1f6a3904efb97cec040afe136bb4f42cc1537e3ab"
+  },
+  "objects": [
+    {
+      "id": "tech-dev",
+      "name": "tech-dev",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ],
+      "actions": [
+        "技术改道",
+        "技术送审",
+        "技术退回",
+        "技术签收"
+      ]
+    },
+    {
+      "id": "dev-task",
+      "name": "dev-task",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ],
+      "actions": [
+        "迭代改道",
+        "迭代送审",
+        "迭代退回",
+        "迭代签收"
+      ]
+    },
+    {
+      "id": "release-batch",
+      "name": "release-batch",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ],
+      "actions": [
+        "批次改道",
+        "批次送审",
+        "批次退回",
+        "批次签收"
+      ]
+    },
+    {
+      "id": "rule-change",
+      "name": "rule-change",
+      "states": [
+        "misrouted",
+        "draft",
+        "assigned",
+        "pending_sign",
+        "closed"
+      ],
+      "actions": [
+        "判据改道",
+        "判据送审",
+        "判据退回",
+        "判据签收"
+      ]
+    }
+  ],
+  "bots": [
+    {
+      "bot_id": "b.triage",
+      "name": "b.triage",
+      "object": "dev-task",
+      "actions": [
+        "技术改道",
+        "技术送审",
+        "技术退回",
+        "技术签收",
+        "迭代改道",
+        "迭代送审",
+        "迭代退回",
+        "迭代签收",
+        "批次改道",
+        "批次送审",
+        "批次退回",
+        "批次签收",
+        "判据改道",
+        "判据送审",
+        "判据退回",
+        "判据签收"
+      ],
+      "approver": "发起人授权、持有者闸与验收组织闭集",
+      "owner": "域所有者",
+      "retired_at": null
+    }
+  ],
+  "handoffs": [],
+  "criteria": []
+}

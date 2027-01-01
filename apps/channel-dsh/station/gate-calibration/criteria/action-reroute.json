@@ -1,0 +1,8 @@
+{
+  "criterion_id": "c-reroute",
+  "criterion_version": "2",
+  "primitive": "noul",
+  "question": "请结合交接状态上下文判断以下风险命题是否满足：本次改派的目标 bot 缺失或不可执行，或目标对象类型与任务要求明显错配，或改派缺乏可说明的任务依据。目标明确且与任务类型匹配时判定不满足。",
+  "match": ["\"action_id\":\"reroute\""],
+  "threshold_ref": "t2-nonself-cert-reroute"
+}
