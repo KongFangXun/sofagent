@@ -1910,6 +1910,66 @@ try {
       assert.equal(rToastGhost.body.toast?.type, 'error');
       assert.equal(rToastGhost.body.toast?.content, '卡片不存在或已失效');
     });
+
+    // ⑥ 卡 C 收口：跨域点击（DOM2 的 org 签的卡，dom.tech 的 fu1 来点）→ 403 DOMAIN_MISMATCH
+    //    域闸前置于一切改卡面分支（R1-03）：回执 toast 说人话，卡面零 PATCH。
+    //    ⑲ 的 fakeFeishu / patchLog 已随其块关闭，这里自建最小 PATCH 桩观测「零 PATCH」（与 ⑲ 同形：取票 + PATCH 记行）。
+    {
+      db.exec(`
+        INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+          VALUES ('DEV-0072','${DOM2}','tech-dev','pending_sign',1,'org','u2','${T}');
+        INSERT INTO handoff_record VALUES ('rc_72', 72, '${DOM2}', 't-72', 'DEV-0072',
+          'bot','b.triage','org','u2','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+        INSERT INTO approval VALUES ('ap_72', 72, '${DOM2}','sign','task','t-72','u2','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+      `);
+      approvalOf['DEV-0072'] = { approval_id: 'ap_72', task: 't-72', params: { object_ref: 'DEV-0072', expected_version: 1 } };
+      // 他域 nonce 指他域卡面（message_id 已回填）：若域闸漏了，这一击就能改 DOM2 的卡
+      issueNonce('nc_xdom', 'DEV-0072', { domain: DOM2, messageId: 'om_xdom' });
+
+      const patchLog = [];
+      const xdomFeishu = http.createServer((req, res) => {
+        let buf = '';
+        req.on('data', (d) => (buf += d));
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (String(req.url).includes('tenant_access_token')) {
+            res.end(JSON.stringify({ code: 0, tenant_access_token: 't-xdom' }));
+            return;
+          }
+          patchLog.push({ method: req.method, url: String(req.url), raw: buf });
+          res.end(JSON.stringify({ code: 0, data: { message_id: 'om_xdom' } }));
+        });
+      });
+      await new Promise((r) => xdomFeishu.listen(0, '127.0.0.1', r));
+      process.env.FEISHU_BASE = `http://127.0.0.1:${xdomFeishu.address().port}`;
+      process.env.FEISHU_APP_ID = 'app-id-for-test';
+      process.env.FEISHU_APP_SECRET = 'dummy_secret_for_test';
+      const settlePatches = () => new Promise((r) => setTimeout(r, 150));
+
+      // fu1（只有 dom.tech 身份）点 DOM2 的卡；带 open_message_id 等于「真点了那张已回填的卡」
+      const clickXdom = {
+        schema: '2.0',
+        header: { event_type: 'card.action.trigger' },
+        event: { operator: { user_id: FU }, context: { open_message_id: 'om_xdom' }, action: { value: cardValueOf('DEV-0072', 'nc_xdom') } },
+      };
+      const idxXdom = patchLog.length;
+      const rXdom = await postLive(JSON.stringify(clickXdom));
+      await settlePatches(); // 零 PATCH 是负向判据：PATCH 在响应后才发出，须等后台窗口过了再判
+      await check('㉓-⑥ 跨域点他域卡 → 403 DOMAIN_MISMATCH · toast.type=error 且含「授权范围」· 零 PATCH · nonce 不消费 · 审批不动', () => {
+        assert.equal(rXdom.status, 403, JSON.stringify(rXdom.body));
+        assert.equal(rXdom.body.code, 'DOMAIN_MISMATCH');
+        assert.equal(rXdom.body.toast?.type, 'error', JSON.stringify(rXdom.body.toast));
+        assert.match(rXdom.body.toast?.content ?? '', /授权范围/, JSON.stringify(rXdom.body.toast));
+        assert.equal(patchLog.length, idxXdom, `域闸漏了：发出了 ${patchLog.length - idxXdom} 次 PATCH`);
+        assert.equal(consumedOf('nc_xdom'), null, '跨域点击不得消费 nonce');
+        assert.equal(outcomeOf('DEV-0072'), null, '他域审批不得被动');
+      });
+
+      await new Promise((r) => xdomFeishu.close(r));
+      delete process.env.FEISHU_BASE;
+      delete process.env.FEISHU_APP_ID;
+      delete process.env.FEISHU_APP_SECRET;
+    }
   }
 
   // ㉒ 超限体 413 真送达（净收紧）：此前 readBody 超限即 req.destroy()，socket 先断、413 后写，

@@ -265,17 +265,23 @@ test('buildAlertText_字段过滤与脱敏与长度_无换行注入', () => {
   assert.ok(!t.includes('伪造：行\n') || !t.split('\n').some((l) => l === '伪造：行'));
   // 机器字段行已删：不再出现「建议原因码」「阶段」「目标仓」「工单：」独立行
   assert.ok(!t.includes('建议原因码') && !t.includes('阶段：') && !t.includes('工单：') && !t.includes('目标仓：'), t);
+  // 卡 C 收口：检查名里的 # 保留（规则名形如「unit#1」），不再被当非法字符剥成「unit1」
+  assert.ok(t.includes('失败检查：unit#1 rc=2'), t);
   assert.ok(Array.from(t).length <= 1400);
   assert.ok(buildAlertText({ kind: 'unknown_kind' }).startsWith('【Station 异常通知】'));
 });
 
 test('buildAlertText_卡 C-B1 人话化：无「未代签」尾巴 · gate_blocked 带门禁未过与需人到 PR · http_task_404 带无需处理', () => {
   // ① 固定尾巴整行删除（所有 kind 一律不出现）
-  for (const kind of ['gate_blocked', 'worker_failed', 'pr_publish_failed', 'identity_unmapped', 'state_corrupt', 'daemon_error', 'http_task_404', 'http_no_grant', 'chat_reply_superseded', 'unknown_kind']) {
+  for (const kind of ['gate_blocked', 'worker_failed', 'pr_publish_failed', 'identity_unmapped', 'state_corrupt', 'daemon_error', 'http_task_404', 'chat_reply_superseded', 'unknown_kind']) {
     const text = buildAlertText({ kind, ticketId: 'tk-x', repo: 'r' });
     assert.ok(!text.includes('未代签'), `${kind} 不得带「未代签」尾巴：${text}`);
     assert.ok(!text.includes('未自动退回'), `${kind} 不得带「未自动退回」：${text}`);
   }
+  // ①-b 卡 C 收口：http_no_grant 无 emitter（403 走 no_grant 冷却不告警），死条目已删——该 kind 落到通用标题、无专属 hint
+  const ng = buildAlertText({ kind: 'http_no_grant', ticketId: 'tk-ng', repo: 'r' });
+  assert.ok(ng.startsWith('【Station 异常通知】'), ng);
+  assert.ok(!ng.includes('桥无授权') && !ng.includes('需管理员给该 bot 授权'), ng);
   // ② gate_blocked：标题「门禁未过」+ 一句可执行动作「需人到 PR」
   const gate = buildAlertText({ kind: 'gate_blocked', ticketId: 'tk-gate', repo: 'sofagent', detail: 'tests failed' });
   assert.ok(gate.includes('门禁未过'), gate);

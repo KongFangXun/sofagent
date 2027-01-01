@@ -282,7 +282,6 @@ const ALERT_TITLES = {
   state_corrupt: '桥游标已自愈',
   daemon_error: '桥轮询异常',
   http_task_404: '桥读不到任务',
-  http_no_grant: '桥无授权',
   chat_reply_superseded: '闲聊回复被取代',
 };
 // 按 kind 的一句可执行动作（替代原固定尾巴「bot 未代签…」；只在该 kind 有时出现，没 hint 的 kind 不出现该行）
@@ -295,7 +294,6 @@ const ALERT_HINTS = {
   state_corrupt: '桥已自动恢复，无需处理；若反复出现查 /var/lib/sofagent/station-bridge/state.json。',
   daemon_error: '桥下一轮自动重试；连续出现需看 journalctl -u station-ledger-bridge。',
   http_task_404: '桥已冷却 30 分钟后自动重试，无需处理。',
-  http_no_grant: '需管理员给该 bot 授权。',
 };
 const cleanTokenField = (v, dflt) => {
   const s = String(v ?? '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64);
@@ -317,7 +315,8 @@ export function buildAlertText(info = {}) {
   const checks = Array.isArray(info.checks) ? info.checks.filter((c) => c && c.ok === false).slice(0, 4) : [];
   if (checks.length) {
     lines.push('失败检查：' + checks.map((c) => {
-      const nm = String(c.name || 'check').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 50) || 'check';
+      // 保留 #（规则名形如「规则#3」），其余非标识字符剥掉
+      const nm = String(c.name || 'check').replace(/[^A-Za-z0-9._#-]/g, '').slice(0, 50) || 'check';
       const rc = Number.isInteger(c.rc) ? c.rc : -1;
       return `${nm} rc=${rc}`;
     }).join('；'));
