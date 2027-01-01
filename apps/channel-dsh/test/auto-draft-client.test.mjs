@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { requestAutoDraft, makeOnBlocked, buildEvidenceText, AUTO_DRAFT_TIMEOUT_MS } from '../station/auto-draft-client.mjs';
+import { requestAutoDraft, makeOnBlocked, makeOnBlockedFromEnv, buildEvidenceText, AUTO_DRAFT_TIMEOUT_MS } from '../station/auto-draft-client.mjs';
 
 const tmpDirs = [];
 const mkTmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); tmpDirs.push(d); return d; };
@@ -96,7 +96,7 @@ process.env.S1A_WRITER_PATH = path.join(stubDir, 'task-writer-stub.cjs');
 process.env.SOFAGENT_TOKEN_SECRET = process.env.SOFAGENT_TOKEN_SECRET || 'local-unit-test-secret-0123456789abcdef';
 delete process.env.SOFAGENT_SEAL_BIN;
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..');
-const { syncTicket } = await import('../src/ledger-bridge.mjs');
+const { syncTicket, syncAll, pollRound } = await import('../src/ledger-bridge.mjs');
 const { ports } = await import('../../bridge/src/ports.mjs');
 const { loadOntology } = await import('../../bridge/src/ontology.mjs');
 ports.gate.check = async () => ({ allow: true, code: 'GATE_TEST_PASS', reason: 'unit gate', retryable: false });
@@ -203,4 +203,54 @@ test('D3 端到端：execFile 真调本地 s1a workshop auto-draft（S1A_AUTO_DR
   assert.deepEqual(r4, { ok: false, code: 'RATE_LIMITED' });
   const rows = execFileSync(process.execPath, [bin, 'workshop', 'draft', 'list'], { env, encoding: 'utf8' }).trim().split('\n');
   assert.equal(rows.length, 3);
+});
+
+// ── O-15 G-1：启动路径装配（makeOnBlockedFromEnv）+ pollRound/syncAll 透传链 ──
+
+test('D7 makeOnBlockedFromEnv：bin 取 SOFAGENT_S1A_BIN（deps.s1aBin 覆盖）；未配 → NOT_CONFIGURED 不抛', async () => {
+  const calls = [];
+  const exec = fakeExec((n, cb) => { calls.push(n); cb(null, '{"ok":true,"draft_id":"ad-env-1"}', ''); });
+  const hook = makeOnBlockedFromEnv({ SOFAGENT_S1A_BIN: '/env/s1a.js' }, { execFileImpl: exec, env: {} });
+  const r = await hook(INPUT);
+  assert.equal(exec.calls[0].bin, '/env/s1a.js');
+  assert.deepEqual(r, { ok: true, draft_id: 'ad-env-1' });
+  const hook2 = makeOnBlockedFromEnv({ SOFAGENT_S1A_BIN: '/env/s1a.js' }, { s1aBin: '/override/s1a.js', execFileImpl: exec, env: {} });
+  await hook2(INPUT);
+  assert.equal(exec.calls[1].bin, '/override/s1a.js');
+  const hook3 = makeOnBlockedFromEnv({}, {});
+  assert.deepEqual(await hook3(INPUT), { ok: false, code: 'NOT_CONFIGURED' });
+});
+
+test('D8 装配链：syncAll 携带装配好的 onBlocked，blocked 落定后钩子恰调 1 次、6 键入参；RATE_LIMITED 回执不阻断 blocked 结果', async () => {
+  const e = await makeBlockedEnv();
+  try {
+    const hookCalls = [];
+    const exec = fakeExec((n, cb) => cb(null, '{"ok":false,"code":"RATE_LIMITED"}', ''));
+    const hook = makeOnBlockedFromEnv({ SOFAGENT_S1A_BIN: '/x/s1a.js' }, { execFileImpl: exec, env: {} });
+    const deps8 = { ...e.deps, onBlocked: async (ev) => { hookCalls.push(ev); return hook(ev); } };
+    const dshFile = path.join(e.dir, 'dsh.sqlite');
+    const dd = new DatabaseSync(dshFile);
+    dd.exec('CREATE TABLE ticket (value TEXT)');
+    dd.prepare('INSERT INTO ticket VALUES (?)').run(JSON.stringify(e.tEnded));
+    dd.close();
+    const cfg8 = { ...e.deps.cfg, dshDb: dshFile, consoleDb: path.join(e.dir, 'console.db') };
+    const out = await syncAll(cfg8, { deps: deps8 });
+    assert.equal(out.length, 1);
+    assert.equal(out[0].stage, 'gate_failed_blocked');
+    assert.equal(hookCalls.length, 1, `onBlocked 应恰调 1 次，实测 ${hookCalls.length}`);
+    const ev = hookCalls[0];
+    assert.deepEqual(Object.keys(ev).sort(), ['blockReason', 'env', 'reason', 'suggestedCode', 'taskId', 'ticketId']);
+    assert.equal(ev.ticketId, 'tk-rel-ended');
+    assert.equal(ev.blockReason, 'official_retry_unsupported');
+    assert.equal(exec.calls[0].bin, '/x/s1a.js');
+    assert.equal(exec.calls[0].argv.includes('workshop') && exec.calls[0].argv.includes('auto-draft'), true);
+  } finally { e.main.close(); }
+});
+
+test('D9 pollRound 把 deps（含装配好的 onBlocked）原样透传给 sync', async () => {
+  const bridgeDeps = { onBlocked: makeOnBlockedFromEnv({ SOFAGENT_S1A_BIN: '/x/s1a.js' }, { execFileImpl: fakeExec(() => {}), env: {} }) };
+  let received = null;
+  await pollRound({ opt: {}, envLike: {}, deps: bridgeDeps, sync: async (_cfg, opts) => { received = opts.deps; return []; } });
+  assert.equal(typeof received.onBlocked, 'function');
+  assert.equal(received.onBlocked, bridgeDeps.onBlocked);
 });

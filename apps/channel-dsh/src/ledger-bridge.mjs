@@ -45,6 +45,7 @@ import {
   buildBridgeSpans, sendLangfuseBatch, SENT_KEYS_LIMIT, OUTBOX_LIMIT,
 } from '../station/langfuse-bridge.mjs';
 import { recordSealEvent } from '../station/seal-event.mjs';
+import { makeOnBlockedFromEnv } from '../station/auto-draft-client.mjs';
 import { extractSplit } from './split-protocol.mjs';
 import { spawnFromSplit, SPLIT_LIMITS } from '../station/subtask-spawner.mjs';
 import { createConsoleHttpClient } from './console-http-client.mjs';
@@ -1353,7 +1354,7 @@ export async function warmupBridgeTokens(envLike = process.env, deps = {}) {
 /**
  * RP28-P6：单轮轮询——先预刷双票（warmupBridgeTokens），再执行 sync（默认 syncAll）。
  * warmup 异常由本函数兜（记一行脱敏日志，不中断轮询）；sync 抛错照旧上抛，由 daemon 既有 catch 处理。
- * 返回 `{ warm, results }`。
+ * deps 原样透传给 sync（含 `onBlocked` 钩子；预热段不消费的键忽略）。返回 `{ warm, results }`。
  */
 export async function pollRound({ opt = DEFAULTS, envLike = process.env, deps = {}, sync = syncAll } = {}) {
   let warm;
@@ -1365,7 +1366,7 @@ export async function pollRound({ opt = DEFAULTS, envLike = process.env, deps = 
     sink(`[station-bridge] t3 预刷失败 kind=* code=${code}`);
     warm = { ok: false, skipped: false, results: {}, rejectedKinds: 0, error: { code } };
   }
-  const results = await sync(opt);
+  const results = await sync(opt, { deps });
   return { warm, results };
 }
 
@@ -3024,7 +3025,9 @@ async function notifyApprovalHttp(client, { approvalId, chatId = null } = {}) {
   }
 }
 
-export async function syncAll(cfg = DEFAULTS, limit = null) {
+export async function syncAll(cfg = DEFAULTS, opts = {}) {
+  const limit = opts.limit ?? null;
+  const deps = opts.deps || {};
   const db = new DatabaseSync(cfg.dshDb, { readOnly: true });
   let rows;
   try {
@@ -3041,7 +3044,7 @@ export async function syncAll(cfg = DEFAULTS, limit = null) {
       continue;
     }
     try {
-      out.push(await syncTicket(t, { cfg }));
+      out.push(await syncTicket(t, { cfg, ...deps }));
     } catch (e) {
       out.push({ ticket: t && typeof t === 'object' ? (t.id ?? null) : null, stage: 'error', code: e?.code || 'SYNC_TICKET_ERROR', reason: String(e?.message || e).slice(0, 200) });
     }
@@ -3059,8 +3062,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (k === '--state') opt.statePath = v;
     if (k === '--console-db') opt.consoleDb = v;
   }
+  // O-15 G-1：daemon/CLI 启动路径真实装配 `onBlocked`（blocked 草稿落读数/通知）；
+  // env 缺 SOFAGENT_S1A_BIN 时适配器回 NOT_CONFIGURED，不抛、不阻断桥主流程。
+  const bridgeDeps = { onBlocked: makeOnBlockedFromEnv(process.env) };
   const runOnce = async () => {
-    const r = (await pollRound({ opt, envLike: process.env })).results;
+    const r = (await pollRound({ opt, envLike: process.env, deps: bridgeDeps })).results;
     for (const x of r) { if (/_held$/.test(String(x.stage || ''))) continue; process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), ...x }) + '\n'); }
   };
   if (args.includes('--daemon')) {

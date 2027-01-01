@@ -55,3 +55,12 @@ export function makeOnBlocked(deps = {}) {
     : requestAutoDraft({ taskId: ev?.taskId, ticketId: ev?.ticketId, suggestedCode: ev?.suggestedCode, blockReason: ev?.blockReason },
       { ...deps, env: { ...(deps.env || {}), ...(ev?.env || {}) } }));
 }
+
+/**
+ * 启动路径装配（RP26-K03 / O-15 G-1）：从 envLike 解析 s1aBin（`SOFAGENT_S1A_BIN`，与门控 CLI 同一入口；
+ * deps.s1aBin 可覆盖），返回桥 `deps.onBlocked` 适配器；未配 bin 时适配器回 `NOT_CONFIGURED`（不抛、不阻断主流程）。
+ */
+export function makeOnBlockedFromEnv(envLike = process.env, deps = {}) {
+  const s1aBin = deps.s1aBin || (envLike?.SOFAGENT_S1A_BIN || '').trim() || undefined;
+  return makeOnBlocked({ ...deps, s1aBin, env: deps.env || envLike });
+}
