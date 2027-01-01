@@ -61,6 +61,51 @@ const STATUS_OF = {
 
 const body = (code, message, extra = {}) => ({ ok: false, code, message, ...extra });
 
+/**
+ * 飞书卡片回调标准 toast：card.action.trigger 点击路径的回执带 `toast` 字段，客户端在 HTTP 返回的那一刻就弹提示，
+ * 不等卡面 PATCH（PATCH 要过 egress gate + 10s 超时，串在响应前最坏 20s+，人只看到「点了没反应」）。
+ *   · 只在**点击路径**加（handleEvent 的卡片分支 / handleHostEvent）；文本口令路径没有 toast 概念，不加；
+ *   · 只加字段不改状态码、不改 code / message（既有测试与调用方依赖原字段）；
+ *   · content 一律人话：成功「已同意 / 已退回」，失败给能看懂的原因，不透内部 id。
+ */
+const TOAST_OF_CODE = {
+  STATE_CONFLICT: { type: 'error', content: '这张卡已经处理过了' },
+  ANCHOR_NOT_FOUND: { type: 'error', content: '卡片不存在或已失效' },
+  DOMAIN_MISMATCH: { type: 'error', content: '这张卡不在你的授权范围' },
+  CARD_MISMATCH: { type: 'error', content: '卡片与消息不符' },
+  INVALID_ARG: { type: 'error', content: '卡片参数有误，请重新发卡' },
+  GATE_UNAVAILABLE: { type: 'error', content: '人审挂起处理未装配' },
+};
+
+/** 给点击路径的回执补 toast：成功态按 action 给「已同意 / 已退回」，失败态按 code 给一句人话；内核拒绝用内核原话 */
+function withToast(payload, { ok, action, code, message } = {}) {
+  // 失败态优先级：显式 message（内核拒绝原话）> 按 code 的固定人话 > 回执 message
+  const toast = ok
+    ? { type: 'success', content: action === 'reject' ? '已退回' : '已同意' }
+    : message
+      ? { type: 'error', content: message }
+      : (TOAST_OF_CODE[code] ?? { type: 'error', content: payload?.message || '这张卡没办成' });
+  return { ...payload, toast };
+}
+
+/** 日志用的事件解析：只为取 type / nonce / action 三个字段，解析失败回 null（handleHostEvent 自己会再解析并回 400） */
+function safeParseForLog(raw) {
+  try {
+    const j = JSON.parse(String(raw ?? ''));
+    return j?.event ? j.event : j && typeof j === 'object' ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+/** host-event 请求日志的可记字段：nonce 只留前 8 位（够对账、不够重放），action 取 action.value.action，一律截短防日志注入 */
+function hostEventLogFields(ev) {
+  const nonce = typeof ev?.action?.value?.nonce === 'string' ? ev.action.value.nonce.slice(0, 8) : null;
+  const action = typeof ev?.action?.value?.action === 'string' ? ev.action.value.action.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 32) : null;
+  const type = typeof ev?.type === 'string' ? ev.type.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 64) : null;
+  return { type, nonce, action };
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -198,17 +243,20 @@ function releaseNonce(db, nonce, consumedAt) {
  * 只放内核 / 回调给出的 code 与 message 原文，不替人推断。
  * 不用于「已用过」出口——那张卡的 nonce 已消费、审批多半已决，该贴的是结果卡而不是「未通过」（见 handleCard）。
  */
-async function patchCardFailed(messageId, { ref, ver, code, message, title, retryable }) {
+function patchCardFailed(messageId, { ref, ver, code, message, title, retryable }) {
   if (!messageId || !code) return;
-  try {
-    const { toFeishuCardFailed, patchCardMessage } = await import('./card.mjs');
-    await patchCardMessage({
-      message_id: messageId,
-      card: toFeishuCardFailed({ object_ref: ref ?? '', version: ver ?? null, code, message, title, retryable }),
-    });
-  } catch {
-    // 改不成就算了：失败回执必须原样送达，不能被卡面拖成 500
-  }
+  void (async () => {
+    try {
+      const { toFeishuCardFailed, patchCardMessage } = await import('./card.mjs');
+      await patchCardMessage({
+        message_id: messageId,
+        card: toFeishuCardFailed({ object_ref: ref ?? '', version: ver ?? null, code, message, title, retryable }),
+      });
+    } catch (e) {
+      // 改不成就算了：失败回执必须原样送达，不能被卡面拖成 500；细节进日志供事后追溯
+      console.error('[feishu] 改卡面（未通过）失败:', e?.code ?? e?.message ?? e);
+    }
+  })();
 }
 
 /**
@@ -252,23 +300,28 @@ async function titleOf(db, objectRef, shown) {
 /**
  * 把一张卡改成结果态（已同意 / 已拒绝）。签署路径与「已用过的卡重放补写」共用，结果卡只此一处拼。
  * 落账在前、改卡面在后：调用它的时候签署必须已经成立，PATCH 失败绝不回滚、绝不让它变成非 200。
+ * **fire-and-forget**：不 await、不进回执——PATCH 要先过 egress gate 再等飞书（超时 10s），串在 HTTP 响应之前
+ * 最坏 20s+ 才回，人看到的就是「点了同意没反应」。即时反馈改由回执 toast 承担（见 withToast）；卡面 PATCH 在后台落。
  * 动态导入避免静态成环：card.mjs 已静态 import 本文件（取 digestParams / SIGNER_REJECTED），
  * callback 若再静态 import card 即成环；延迟到调用时解析，两件互不阻塞。
- * @returns {Promise<{ok:true}|{ok:false, code:string}|undefined>} 回执 `card_update` 用；无 message_id 即 undefined
+ * @returns {undefined} 不再回执 `card_update`（改卡面结果只进日志）
  */
-async function patchCardDone(messageId, { objectRef, version, outcome, by, title, operatorName }) {
+function patchCardDone(messageId, { objectRef, version, outcome, by, title, operatorName }) {
   if (!messageId) return undefined;
-  try {
-    const { toFeishuCardDone, patchCardMessage } = await import('./card.mjs');
-    const patched = await patchCardMessage({
-      message_id: messageId,
-      card: toFeishuCardDone({ object_ref: objectRef, version, outcome, by, title, operatorName }),
-    });
-    return patched.ok ? { ok: true } : { ok: false, code: patched.code };
-  } catch (e) {
-    // 连导入/拼卡都炸了也不改签署结果：这里只记一笔，不抛
-    return { ok: false, code: e?.code ?? 'FEISHU_PATCH_FAILED' };
-  }
+  void (async () => {
+    try {
+      const { toFeishuCardDone, patchCardMessage } = await import('./card.mjs');
+      const patched = await patchCardMessage({
+        message_id: messageId,
+        card: toFeishuCardDone({ object_ref: objectRef, version, outcome, by, title, operatorName }),
+      });
+      if (!patched.ok) console.error('[feishu] 改卡面（结果态）失败:', patched.code);
+    } catch (e) {
+      // 连导入/拼卡都炸了也不改签署结果：这里只记一笔，不抛
+      console.error('[feishu] 改卡面（结果态）异常:', e?.code ?? e?.message ?? e);
+    }
+  })();
+  return undefined;
 }
 
 /**
@@ -278,19 +331,20 @@ async function patchCardDone(messageId, { objectRef, version, outcome, by, title
  *   · 审批未决 ⇒ 赢家尚在途，本击不动；若赢家那次改卡面被拒，卡面停在待签，待下一次点击由「已用过」出口按库里的结果补写（替它贴等于对一张未决的单写结果）。
  * 版式取卡面烧死的 expected_version（与首次签署贴的结果卡同一个数）；拼不出完整结果卡就不补写——
  * 宁可卡面停在原样，也不贴一张缺版本号的残卡（`toFeishuCardDone` 对缺参必抛，`patchCardDone` 只吞不抛）。
+ * 库查（approval / object_state / org_node）完成后交后台 PATCH；**不阻塞响应**（本函数仍是 async，调用方 await 的只有同步库查 + 动态 import，
+ * 真正的网络 PATCH 不在其中）。
  */
 async function patchUsedCardIfDecided(db, { messageId, approvalId, shown, orgId }) {
   if (!messageId) return;
   const decided = db.prepare('SELECT outcome FROM approval WHERE approval_id = ?').get(approvalId)?.outcome ?? null;
   if (decided) {
     const { displayNameOf } = await import('./card.mjs');
-    const title = await titleOf(db, shown.ref, shown);
-    await patchCardDone(messageId, {
+    patchCardDone(messageId, {
       objectRef: shown.ref,
       version: shown.ver,
       outcome: decided,
       by: orgId,
-      title,
+      title: await titleOf(db, shown.ref, shown),
       operatorName: displayNameOf(db, 'org', orgId),
     });
   }
@@ -318,6 +372,8 @@ export async function runKernel(db, ontology, { orgId, domainId, approvalId, act
 /**
  * 卡片点击路径（唯一的签署入口）。
  * 四件锁：nonce 存在 · 未消费 · 未过期 · 摘要相符；消费在调内核之前，内核失败即释放。
+ * 回执口径：点击路径（非 viaText）所有出口都带飞书 toast（见 withToast），状态码与 code / message 不变。
+ * 卡面 PATCH 一律后台落（fire-and-forget），不串在 HTTP 响应之前。
  */
 async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = null, opts = {}) {
   // 被点那张卡的 message_id（D 的尾参，由 handleEvent 从 ev.context.open_message_id 传入）。
@@ -327,26 +383,32 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
   //   发卡已回填 message_id 的 nonce 由文本补「同意 <domain>/<ref> <nonce>」时若仍走点击绑定闸必 403（功能回归）。
   //   该路径跳过不匹配闸，且无消息可 PATCH → patchId 恒 null（卡面零改）；点击通道行为不变。
   const viaText = opts?.viaText === true;
+  /** 点击路径出口统一包 toast；文本路径原样返回（文本无 toast 概念） */
+  const out = (res, toastArg) => (viaText ? res : { status: res.status, payload: withToast(res.payload, toastArg) });
 
   // W-GATE 人审挂起回调：gate_pass / gate_deny 先走独立 handler，不映射成 sign/reject。
   // handler 由装配层注入（闭包持 db/ontology/发卡/重放）；未装配即 503 GATE_UNAVAILABLE，不吞成 sign。
   if (value?.action === 'gate_pass' || value?.action === 'gate_deny') {
     const handler = opts?.onGateHoldDecision;
     if (typeof handler !== 'function') {
-      return { status: 503, payload: body('GATE_UNAVAILABLE', '人审挂起处理未装配') };
+      return out({ status: 503, payload: body('GATE_UNAVAILABLE', '人审挂起处理未装配') }, { code: 'GATE_UNAVAILABLE' });
     }
     const r = await handler({ db, ontology, org_id: orgId, myDomains, value, now, message_id: messageId });
-    return {
-      status: r.status ?? 500,
-      payload:
-        r.ok === true
-          ? { ok: true, ...(r.extra ?? {}) }
-          : body(r.code ?? 'INVALID_ARG', r.message ?? '人审处理未通过', r.extra ?? {}),
-    };
+    const code = r.code ?? 'INVALID_ARG';
+    return out(
+      {
+        status: r.status ?? 500,
+        payload:
+          r.ok === true
+            ? { ok: true, ...(r.extra ?? {}) }
+            : body(code, r.message ?? '人审处理未通过', r.extra ?? {}),
+      },
+      r.ok === true ? { ok: true, action: value.action === 'gate_deny' ? 'reject' : 'sign' } : { code, message: r.message }
+    );
   }
 
   const nonce = value.nonce ?? null;
-  if (!nonce) return { status: 400, payload: body('INVALID_ARG', '缺 nonce（卡片编号）') };
+  if (!nonce) return out({ status: 400, payload: body('INVALID_ARG', '缺 nonce（卡片编号）') }, { code: 'INVALID_ARG' });
 
   // 失败出口先改卡面再回（已过期 / 内核拒绝两处；均须过下面的域闸）：此前这几条路卡面纹丝不动，人只看到「点了没反应」。
   // 这两处的共同点：本次点击没消费掉 nonce（已过期），或消费了又释放（内核拒绝）——
@@ -357,12 +419,12 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
   if (!row) {
     // 未知 nonce：库里没有行就没有域可判——不能凭卡面自带 display 就改任意 message_id 的卡面
     // （R1-03：跨域者可用未知 nonce + 任意 message_id 把别域卡贴成「未通过」）。故零 PATCH 直回 404。
-    return { status: 404, payload: body('ANCHOR_NOT_FOUND', '未知 nonce') };
+    return out({ status: 404, payload: body('ANCHOR_NOT_FOUND', '未知 nonce') }, { code: 'ANCHOR_NOT_FOUND' });
   }
   // 域闸前置于一切改卡面/失效/摘要分支（R1-03）：row 已取出即拿到 domain_id，不在 myDomains 一律 403 且零 PATCH。
   // 三处 patch（已用过 / 已过期 / 内核拒绝）都在此闸之后；合法同域照旧。
   if (!myDomains.has(row.domain_id)) {
-    return { status: 403, payload: body('DOMAIN_MISMATCH', '该域不在你的授权范围') };
+    return out({ status: 403, payload: body('DOMAIN_MISMATCH', '该域不在你的授权范围') }, { code: 'DOMAIN_MISMATCH' });
   }
   // 消息绑定（R1-09 · 迁移 0005）：发卡成功时 card.mjs 把飞书返回的 message_id 回填到 nonce 行；
   // 点击事件带来的 open_message_id 必须与之一致，否则 403 CARD_MISMATCH 且零 PATCH——
@@ -370,7 +432,7 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
   // 未回填（NULL，老库 / 老卡）：不做不匹配判定（老库形状与既有分支码不变），但下面一律零 PATCH（宁停原样）。
   const boundMessageId = typeof row.message_id === 'string' && row.message_id !== '' ? row.message_id : null;
   if (!viaText && boundMessageId && boundMessageId !== messageId) {
-    return { status: 403, payload: body('CARD_MISMATCH', '卡片与消息不符') };
+    return out({ status: 403, payload: body('CARD_MISMATCH', '卡片与消息不符') }, { code: 'CARD_MISMATCH' });
   }
   // 可改卡面的消息号：只有点击路径、回填过且与本次点击一致才给；NULL（未回填）/ 文本路径给 null → 所有 patch 出口自行跳过。
   const patchId = !viaText && boundMessageId ? messageId : null;
@@ -381,23 +443,23 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
   //   审批未决 ⇒ 并发抢占的输家（赢家尚在途），本击不动；其卡面若被拒则停在待签，待下一次点击由「已用过」出口补写。
   if (row.consumed_at) {
     await patchUsedCardIfDecided(db, { messageId: patchId, approvalId: row.approval_id, shown, orgId });
-    return { status: 409, payload: body('STATE_CONFLICT', '该卡片已用过') };
+    return out({ status: 409, payload: body('STATE_CONFLICT', '该卡片已用过') }, { code: 'STATE_CONFLICT' });
   }
   if (row.expires_at && Date.parse(row.expires_at) <= now) {
-    await patchCardFailed(patchId, { ...shown, code: 'STATE_CONFLICT', message: '该卡片已过期' });
-    return { status: 409, payload: body('STATE_CONFLICT', '该卡片已过期') };
+    patchCardFailed(patchId, { ...shown, code: 'STATE_CONFLICT', message: '该卡片已过期' });
+    return out({ status: 409, payload: body('STATE_CONFLICT', '该卡片已过期') }, { code: 'EXPIRED', message: '这张卡已过期' });
   }
 
   const action = value.action === 'reject' ? 'reject' : 'sign';
-  if (row.action !== action) return { status: 400, payload: body('INVALID_ARG', 'action 与卡片不符') };
+  if (row.action !== action) return out({ status: 400, payload: body('INVALID_ARG', 'action 与卡片不符') }, { code: 'INVALID_ARG' });
 
   // approval_id 显式 null 视同缺：以 nonce 行上的为准（N-6）
   const approvalId = value.approval_id ?? null;
   if (approvalId !== null && approvalId !== row.approval_id) {
-    return { status: 400, payload: body('INVALID_ARG', 'nonce 与 approval 不匹配') };
+    return out({ status: 400, payload: body('INVALID_ARG', 'nonce 与 approval 不匹配') }, { code: 'INVALID_ARG' });
   }
   if (digestParams(value) !== row.params_digest) {
-    return { status: 400, payload: body('INVALID_ARG', 'params 与卡片摘要不符') };
+    return out({ status: 400, payload: body('INVALID_ARG', 'params 与卡片摘要不符') }, { code: 'INVALID_ARG' });
   }
 
   // 先消费（原子；changes=0 即并发/重放），再落账；内核拒绝或抛错都释放
@@ -410,7 +472,7 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
   // 出厂单进程下这一支到不了（读 nonce 行到 CAS 之间没有 await）；多进程共用同一库文件时才可能到。
   if (consumed.changes === 0) {
     await patchUsedCardIfDecided(db, { messageId: patchId, approvalId: row.approval_id, shown, orgId });
-    return { status: 409, payload: body('STATE_CONFLICT', '该卡片已用过') };
+    return out({ status: 409, payload: body('STATE_CONFLICT', '该卡片已用过') }, { code: 'STATE_CONFLICT' });
   }
 
   // M1 遗留 #4 的闭环点：签成之前把会话锚绑到 task，sign 内的 sessionOfTask 才查得到 → seal_link 才落
@@ -458,9 +520,11 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
     // 签署没发生 → 本次 bind 新建的行一并撤掉（绑定与签署同生共死）
     if (undoBind) undoBind();
     releaseNonce(db, nonce, consumedAt);
-    // 内核拒绝也要让人看见：所有者真机踩到的就是这条——卡钉旧版本、对象已推进，点了只回 409，卡面不动
-    await patchCardFailed(patchId, { ...shown, code: r.error.code, message: r.error.message, title: await titleOf(db, shown.ref, shown), retryable: r.error.retryable });
-    return { status: STATUS_OF[r.error.code] ?? 400, payload: body(r.error.code, r.error.message, { bind: bindSummary(bind) }) };
+    // 内核拒绝也要让人看见：所有者真机踩到的就是这条——卡钉旧版本、对象已推进，点了只回 409，卡面不动。
+    // 卡面 PATCH 后台落（先查标题再发，不拖响应）；toast 用内核原话（r.error.message），人一眼知道为什么没成。
+    const failedTitle = await titleOf(db, shown.ref, shown);
+    patchCardFailed(patchId, { ...shown, code: r.error.code, message: r.error.message, title: failedTitle, retryable: r.error.retryable });
+    return out({ status: STATUS_OF[r.error.code] ?? 400, payload: body(r.error.code, r.error.message, { bind: bindSummary(bind) }) }, { code: r.error.code, message: r.error.message });
   }
 
   // 签署成功但 bind 失败：链证落在既有会话上，回执里必须说清「这条链不属于你带来的锚」
@@ -497,10 +561,11 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
         };
   }
 
-  // 结果卡的操作人是上屏的名字（org_id 是机器号，人看不懂）：现查 org_node.name，查不到回落 org_id
+  // 结果卡的操作人是上屏的名字（org_id 是机器号，人看不懂）：现查 org_node.name，查不到回落 org_id。
+  // 改卡面后台落，不进回执（无 card_update 字段）：PATCH 的网络耗时不再拖住 HTTP 响应。
   const { displayNameOf } = await import('./card.mjs');
   const signedRef = value.params?.object_ref ?? '';
-  const cardUpdate = await patchCardDone(patchId, {
+  patchCardDone(patchId, {
     objectRef: signedRef,
     version: value.expected_version,
     outcome: action === 'reject' ? 'reject' : 'accept',
@@ -509,17 +574,19 @@ async function handleCard(db, ontology, orgId, myDomains, value, now, anchor = n
     operatorName: displayNameOf(db, 'org', orgId),
   });
 
-  return {
-    status: 200,
-    payload: {
-      ok: true,
-      result: r,
-      bind: bindSummary(bind),
-      ...reasonExtra,
-      ...(cardUpdate ? { card_update: cardUpdate } : {}),
-      ...(warning ? { warning } : {}),
+  return out(
+    {
+      status: 200,
+      payload: {
+        ok: true,
+        result: r,
+        bind: bindSummary(bind),
+        ...reasonExtra,
+        ...(warning ? { warning } : {}),
+      },
     },
-  };
+    { ok: true, action }
+  );
 }
 
 /** 处理一条已验签的事件 */
@@ -685,8 +752,20 @@ export function createFeishuRouter({ db, ontology, onGateHoldDecision } = {}) {
 
     // 宿主转发：不走 verify.mjs——信任边界是 dsh 服务器 + 共享密钥，密钥未设时 handleHostEvent 回 503
     if (isHost) {
-      const out = await handleHostEvent(db, ontology, raw, req.headers, now, { onGateHoldDecision });
+      // 请求日志（卡 C-A3）：console 此前对 host-event 零请求日志，飞书那头「点了同意没反应」事后无从追溯点击是否到达。
+      // 处理完后一行 JSON：只记路由 / 事件类型 / nonce 前 8 位 / 动作 / 状态码 / 耗时；**不含** token、密钥、完整 value。
+      const startedAt = Date.now();
+      const parsedForLog = safeParseForLog(raw);
+      const logFields = hostEventLogFields(parsedForLog);
+      let out;
+      try {
+        out = await handleHostEvent(db, ontology, raw, req.headers, now, { onGateHoldDecision });
+      } catch (e) {
+        console.error(e);
+        out = { status: 500, payload: body('INTERNAL', '内部错误') };
+      }
       send(res, out.status, out.payload);
+      console.log(JSON.stringify({ ts: new Date(startedAt).toISOString(), route: 'feishu/host-event', ...logFields, status: out.status, ms: Date.now() - startedAt }));
       return true;
     }
 

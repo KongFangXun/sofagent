@@ -914,6 +914,56 @@ try {
     });
 
     delete process.env.SOFAGENT_HOST_TOKEN; // 收尾清场：不让后续用例意外看到本密钥
+
+    // ⑱-e 卡 C-A3：host-event 路由处理完后打一行 JSON 请求日志（route / type / nonce 前 8 位 / action / status / ms），
+    //      不含 token、密钥、完整 value。此前 console 对 host-event 零请求日志，飞书「点了没反应」事后无从追溯点击是否到达。
+    {
+      const HOST_TOKEN_LOG = 'm2-stub-host-token-log';
+      process.env.SOFAGENT_HOST_TOKEN = HOST_TOKEN_LOG;
+      db.exec(`
+        INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+          VALUES ('DEV-0035','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+        INSERT INTO handoff_record VALUES ('rc_35', 35, '${DOM}', 't-35', 'DEV-0035',
+          'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+        INSERT INTO approval VALUES ('ap_35', 35, '${DOM}','sign','task','t-35','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+      `);
+      approvalOf['DEV-0035'] = { approval_id: 'ap_35', task: 't-35', params: { object_ref: 'DEV-0035', expected_version: 1 } };
+      issueNonce('nc_hostlog_abcd1234efgh', 'DEV-0035', { messageId: 'om_hostlog' });
+      const lines = [];
+      const origLog = console.log;
+      console.log = (...a) => { lines.push(a.map(String).join(' ')); };
+      let rLog;
+      try {
+        rLog = await postHost(
+          JSON.stringify({
+            schema: '2.0',
+            header: { event_type: 'card.action.trigger' },
+            event: { type: 'card.action.trigger', operator: { user_id: FU }, context: { open_message_id: 'om_hostlog' }, action: { value: cardValueOf('DEV-0035', 'nc_hostlog_abcd1234efgh') } },
+          }),
+          { token: HOST_TOKEN_LOG }
+        );
+      } finally {
+        console.log = origLog;
+      }
+      await check('⑱-e host-event 点击 → 回执 200 带 toast · 打 1 行 JSON 请求日志（route/nonce 前 8 位/action/status）· 不含 token 与完整 nonce', () => {
+        assert.equal(rLog.status, 200, JSON.stringify(rLog.body));
+        assert.equal(rLog.body.toast?.type, 'success', '宿主转发的点击同样带 toast');
+        const logLine = lines.find((l) => l.includes('"route":"feishu/host-event"'));
+        assert.ok(logLine, `须打 host-event 请求日志，实得 ${JSON.stringify(lines)}`);
+        const j = JSON.parse(logLine);
+        assert.equal(j.route, 'feishu/host-event');
+        assert.equal(j.type, 'card.action.trigger');
+        assert.equal(j.nonce, 'nc_hostl', 'nonce 只留前 8 位');
+        assert.equal(j.action, 'sign');
+        assert.equal(j.status, 200);
+        assert.equal(typeof j.ms, 'number');
+        assert.ok(typeof j.ts === 'string' && j.ts.endsWith('Z'));
+        assert.equal(logLine.includes(HOST_TOKEN_LOG), false, '日志不得含宿主密钥');
+        assert.equal(logLine.includes('nc_hostlog_abcd1234efgh'), false, '日志不得含完整 nonce');
+        assert.equal(logLine.includes('user_id'), false, '日志不含 operator / value 原文');
+      });
+      delete process.env.SOFAGENT_HOST_TOKEN;
+    }
   }
 
   // ⑲ 签后改卡面（PATCH 已发消息）——「落账在前、改卡面在后」是本节唯一的不变量。
@@ -942,6 +992,24 @@ try {
     // 每张卡「此刻的卡面」：按 message_id 存，成功的 PATCH 后写覆盖先写——与真飞书同形。
     //   patchLog 只记到达顺序，看不出终态；双击场景要看的就是终态（㉙-b）。
     const cardFace = new Map();
+    /**
+     * 等第 n 次 PATCH 抵达（卡 C-A2 起改卡面为 fire-and-forget：PATCH 在 HTTP 响应**之后**才发出，
+     * 回执回来那一刻 patchLog 可能还没记到）。断言语义不变——仍是「PATCH 必须发出 / 抵达时库里已落账 / 卡面终态」，
+     * 只是观测点从「响应返回时」改为「等到它发出（上限 3s）」。等到即回 true；超时回 false 由调用方的断言判红。
+     */
+    const waitPatched = async (n, ms = 3000) => {
+      const until = Date.now() + ms;
+      while (patchLog.length < n && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      return patchLog.length >= n;
+    };
+    /** 等「某张卡被改成某标题」：卡面终态类断言用（结果卡 / 未通过卡写的是同一张 message_id） */
+    const waitFace = async (messageId, ms = 3000) => {
+      const until = Date.now() + ms;
+      while (!cardFace.has(messageId) && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      return cardFace.get(messageId);
+    };
+    /** 「零 PATCH」类断言的负向观测：等一个后台窗口再判——PATCH 在响应后才发出，响应返回那一刻没记到不算数 */
+    const settlePatches = () => new Promise((r) => setTimeout(r, 150));
     const fakeFeishu = http.createServer((req, res) => {
       let buf = '';
       req.on('data', (d) => (buf += d));
@@ -1015,14 +1083,15 @@ try {
     assert.equal(note.elements[0].content, 'DEV-0040 · v3', '编号与版本进小字行');
     });
 
-    // ㉕ 落账 + PATCH 成功 → 200 且 card_update.ok=true
+    // ㉕ 落账 + PATCH 成功 → 200；回执不再带 card_update（卡 C-A2：PATCH 后台落，不进回执）· PATCH 打 /messages/om_a
     watchRef = 'DEV-0040';
     issueNonce('nc_p1', 'DEV-0040', { messageId: 'om_a' });
     const idx40 = patchLog.length;
     const rPatch = await postLive(JSON.stringify(clickOf('DEV-0040', 'nc_p1', 'om_a')));
-    await check('㉕ 落账 + PATCH 成功 → 200 · card_update.ok=true · PATCH 打 /messages/om_a', () => {
+    await waitPatched(idx40 + 1);
+    await check('㉕ 落账 + PATCH 成功 → 200 · 回执无 card_update · PATCH 打 /messages/om_a', () => {
       assert.equal(rPatch.status, 200, JSON.stringify(rPatch.body));
-      assert.deepEqual(rPatch.body.card_update, { ok: true }, JSON.stringify(rPatch.body.card_update));
+      assert.equal(rPatch.body.card_update, undefined, '卡 C-A2：改卡面 fire-and-forget，回执不再带 card_update');
       assert.equal(patchLog.length, idx40 + 1);
       const p = patchLog[idx40];
       assert.equal(p.method, 'PATCH');
@@ -1035,25 +1104,28 @@ try {
       assert.ok(consumedOf('nc_p1'));
     });
 
-    // ㉖ PATCH 失败 → 仍 200 · card_update.ok=false · 不回滚签署
+    // ㉖ PATCH 失败 → 仍 200 · 回执无 card_update（失败只进日志）· 不回滚签署
     watchRef = 'DEV-0041';
     patchFail = true;
     issueNonce('nc_p2', 'DEV-0041', { messageId: 'om_b' });
+    const idx41 = patchLog.length;
     const rPatchFail = await postLive(JSON.stringify(clickOf('DEV-0041', 'nc_p2', 'om_b')));
+    await waitPatched(idx41 + 1);
     patchFail = false;
-    await check('㉖ PATCH 失败 → 仍 200 · card_update.ok=false · 签署不回滚（outcome 仍 accept）', () => {
+    await check('㉖ PATCH 失败 → 仍 200 · 签署不回滚（outcome 仍 accept）· 回执无 card_update', () => {
       assert.equal(rPatchFail.status, 200, JSON.stringify(rPatchFail.body));
-      assert.equal(rPatchFail.body.card_update?.ok, false, JSON.stringify(rPatchFail.body.card_update));
-      assert.equal(rPatchFail.body.card_update.code, 'FEISHU_PATCH_FAILED');
+      assert.equal(rPatchFail.body.card_update, undefined, '卡 C-A2：PATCH 失败不进回执，只进服务端日志');
       assert.equal(rPatchFail.body.result?.ok, true, '签署本身必须仍报成功');
       assert.equal(outcomeOf('DEV-0041'), 'accept', '改卡面失败不得回滚签署');
       assert.ok(consumedOf('nc_p2'));
+      assert.equal(patchLog.length, idx41 + 1, 'PATCH 确实发过一次（只是被拒）');
     });
 
     // ㉗ 无 message_id → 200 · 不调 PATCH · 回执无 card_update
     issueNonce('nc_p3', 'DEV-0042');
     const idxNoMsg = patchLog.length;
     const rNoMsg = await postLive(JSON.stringify(clickOf('DEV-0042', 'nc_p3', undefined)));
+    await settlePatches();
     await check('㉗ 无 message_id → 200 · 不调 PATCH（请求数 0 增）· 回执无 card_update', () => {
       assert.equal(rNoMsg.status, 200, JSON.stringify(rNoMsg.body));
       assert.equal(patchLog.length, idxNoMsg, '没有 message_id 时不得发 PATCH');
@@ -1064,38 +1136,42 @@ try {
     // ㉘ 落账在前：PATCH 抵达那一刻，库里该 approval 已经是 accept
     await check('㉘ PATCH 抵达时库里已是 accept（把 PATCH 挪到内核之前，这条必红）', () => {
       assert.equal(patchLog[idx40]?.outcomeAtArrival, 'accept', `签字路径 PATCH 到时 outcome=${patchLog[idx40]?.outcomeAtArrival}`);
-      assert.equal(patchLog[idx40 + 1]?.outcomeAtArrival, 'accept', 'PATCH 失败那次也须是落账之后才发的');
+      assert.equal(patchLog[idx41]?.outcomeAtArrival, 'accept', 'PATCH 失败那次也须是落账之后才发的');
     });
 
     // ㉘-b 签成了但那次 PATCH 没改成（㉖ 的卡，卡面还停在「待签」带按钮）：飞书恢复后再点 →
     //      仍 409（nonce 已用，不重复签），但要把结果卡补上——否则这张卡永远是一张
     //      「可点、点了只回 409」的待签卡，人永远不知道其实已经签成了。
     //      补写的是**结果卡**（按库里的 outcome），不是「未通过」：库说签成了，卡面就得说签成了。
-    await check('㉘-b 签成但改卡面失败 → 恢复后再点：仍 409 · 补写「已同意」· 卡面不再是待签', async () => {
+    {
       const before = patchLog.length;
       const stateBefore = db.prepare("SELECT state, version, holder_ref FROM object_state WHERE object_ref = 'DEV-0041'").get();
       const hopsBefore = db.prepare('SELECT COUNT(*) AS n FROM handoff_record WHERE object_ref = ?').get('DEV-0041').n;
       const rAgain = await failClick(cardValueOf('DEV-0041', 'nc_p2'), 'om_b', 'nc_repatch2');
-      assert.equal(rAgain.status, 409, JSON.stringify(rAgain.body));
-      assert.equal(rAgain.body.code, 'STATE_CONFLICT');
-      assert.equal(rAgain.body.card_update, undefined, '回执结构不变');
-      assert.equal(patchLog.length, before + 1, '要补写一次结果卡');
-      const p = lastPatch(before);
-      assert.ok(p.url.endsWith('/open-apis/im/v1/messages/om_b'), p.url);
-      assert.equal(p.card.header.title.content, '已同意：DEV-0041');
-      assert.equal(cardFace.get('om_b')?.header.title.content, '已同意：DEV-0041', '卡面终态须是结果卡');
-      assert.equal(outcomeOf('DEV-0041'), 'accept', '补写卡面不得再动库');
-      assert.deepEqual(
-        db.prepare("SELECT state, version, holder_ref FROM object_state WHERE object_ref = 'DEV-0041'").get(),
-        stateBefore,
-        '补写卡面不得再动对象状态'
-      );
-      assert.equal(
-        db.prepare('SELECT COUNT(*) AS n FROM handoff_record WHERE object_ref = ?').get('DEV-0041').n,
-        hopsBefore,
-        '重放不得再落一跳交接'
-      );
-    });
+      const arrived = await waitPatched(before + 1);
+      await check('㉘-b 签成但改卡面失败 → 恢复后再点：仍 409 · 补写「已同意」· 卡面不再是待签', () => {
+        assert.equal(rAgain.status, 409, JSON.stringify(rAgain.body));
+        assert.equal(rAgain.body.code, 'STATE_CONFLICT');
+        assert.equal(rAgain.body.card_update, undefined, '回执结构不变');
+        assert.ok(arrived, '要补写一次结果卡（PATCH 在响应后发出，须等到）');
+        assert.equal(patchLog.length, before + 1, '要补写一次结果卡');
+        const p = lastPatch(before);
+        assert.ok(p.url.endsWith('/open-apis/im/v1/messages/om_b'), p.url);
+        assert.equal(p.card.header.title.content, '已同意：DEV-0041');
+        assert.equal(cardFace.get('om_b')?.header.title.content, '已同意：DEV-0041', '卡面终态须是结果卡');
+        assert.equal(outcomeOf('DEV-0041'), 'accept', '补写卡面不得再动库');
+        assert.deepEqual(
+          db.prepare("SELECT state, version, holder_ref FROM object_state WHERE object_ref = 'DEV-0041'").get(),
+          stateBefore,
+          '补写卡面不得再动对象状态'
+        );
+        assert.equal(
+          db.prepare('SELECT COUNT(*) AS n FROM handoff_record WHERE object_ref = ?').get('DEV-0041').n,
+          hopsBefore,
+          '重放不得再落一跳交接'
+        );
+      });
+    }
 
     // ㉙–㉜ 点后必改卡面·失败侧：此前失败路径卡面纹丝不动——点过期卡回 409，卡上什么都不显示，
     //     人只看到「点了没反应」。三类同域失败（已用过 / 已过期 / 版本不对）都得把原卡改成「未通过」，
@@ -1110,6 +1186,7 @@ try {
       const idxUsed = patchLog.length;
       const faceBefore = JSON.stringify(cardFace.get('om_a'));
       const rUsed = await failClick(cardValueOf('DEV-0040', 'nc_p1'), 'om_a', 'nc_used2');
+      await waitPatched(idxUsed + 1);
       await check('㉙ 已签成的卡再点 → 仍 409 STATE_CONFLICT · 补写的是同一张结果卡 · 卡面终态仍是「已同意」· 库不动', () => {
         assert.equal(rUsed.status, 409, JSON.stringify(rUsed.body));
         assert.equal(rUsed.body.code, 'STATE_CONFLICT');
@@ -1128,6 +1205,7 @@ try {
       issueNonce('nc_p1b', 'DEV-0040', { messageId: 'om_a2' });
       const idxDecided = patchLog.length;
       const rDecided = await failClick(cardValueOf('DEV-0040', 'nc_p1b'), 'om_a2', 'nc_decided2');
+      await waitPatched(idxDecided + 1);
       await check('㉙-b 另一枚 nonce 点已决审批 → 409 · 这张卡贴「未通过 · 版本过期」· 原「已同意」卡不受影响', () => {
         assert.equal(rDecided.status, 409, JSON.stringify(rDecided.body));
         assert.equal(rDecided.body.code, 'STATE_CONFLICT');
@@ -1147,6 +1225,7 @@ try {
       issueNonce('nc_p5', 'DEV-0043', { messageId: 'om_e' });
       const idxStale = patchLog.length;
       const rStale = await failClick(cardValueOf('DEV-0043', 'nc_p5'), 'om_e', 'nc_stale2');
+      await waitPatched(idxStale + 1);
       await check('㉚ 版本过期（卡 v1 · 对象 v3）→ 仍 409 · 原卡改「未通过」· nonce 释放（释放后仍可再点，仍是 409）', () => {
         assert.equal(rStale.status, 409, JSON.stringify(rStale.body));
         assert.equal(rStale.body.code, 'STATE_CONFLICT');
@@ -1163,6 +1242,7 @@ try {
       issueNonce('nc_p6', 'DEV-0044', { expiresAt: '2026-12-01T00:00:00Z', messageId: 'om_f' });
       const idxExp = patchLog.length;
       const rExp = await failClick(cardValueOf('DEV-0044', 'nc_p6'), 'om_f', 'nc_exp2');
+      await waitPatched(idxExp + 1);
       await check('㉛ 已过期卡 → 仍 409 STATE_CONFLICT · 原卡改「未通过」', () => {
         assert.equal(rExp.status, 409, JSON.stringify(rExp.body));
         assert.equal(consumedOf('nc_p6'), null);
@@ -1179,6 +1259,7 @@ try {
       const idxGhost = patchLog.length;
       const ghost = { action: 'sign', params: { object_ref: 'DEV-0040', expected_version: 1 }, expected_version: 1, nonce: 'nc_ghost_never_issued', display: { object_ref: 'DEV-0040', version: 1 } };
       const rGhost = await failClick(ghost, 'om_g', 'nc_ghost2');
+      await settlePatches(); // 零 PATCH 判据须等一个后台窗口：fire-and-forget 下「此刻没发」不等于「不会发」
       await check('㉜ 未知 nonce → 仍 404 ANCHOR_NOT_FOUND · 零 PATCH（无域可判不得改卡面）', () => {
         assert.equal(rGhost.status, 404, JSON.stringify(rGhost.body));
         assert.equal(rGhost.body.code, 'ANCHOR_NOT_FOUND');
@@ -1192,6 +1273,7 @@ try {
       issueNonce('nc_p7', 'DEV-0045');
       const idxNoId = patchLog.length;
       const rNoId = await failClick(cardValueOf('DEV-0045', 'nc_p7'), undefined, 'nc_noid');
+      await settlePatches();
       await check('㉝ 失败但无 message_id → 仍 409 STATE_CONFLICT · 不发 PATCH · 回执不带 card_update', () => {
         assert.equal(rNoId.status, 409, JSON.stringify(rNoId.body));
         assert.equal(rNoId.body.code, 'STATE_CONFLICT');
@@ -1205,6 +1287,7 @@ try {
       issueNonce('nc_d2_exp', 'DEV-0044', { domain: DOM2, expiresAt: '2026-12-01T00:00:00Z', messageId: 'om_d2_own' });
       const idxD2A = patchLog.length;
       const rD2A = await failClick(cardValueOf('DEV-0044', 'nc_d2_exp'), 'om_d1_victim', 'nc_d2a', FU2);
+      await settlePatches();
       await check('㉝-b R1-09 跨域 ✗ 己域过期 nonce 指他域 message_id → 403 CARD_MISMATCH · 零 PATCH · 他域卡面不动', () => {
         assert.equal(rD2A.status, 403, JSON.stringify(rD2A.body));
         assert.equal(rD2A.body.code, 'CARD_MISMATCH');
@@ -1215,6 +1298,7 @@ try {
       db.prepare("UPDATE nonce SET consumed_at = ? WHERE nonce = 'nc_d2_used'").run(T);
       const idxD2B = patchLog.length;
       const rD2B = await failClick(cardValueOf('DEV-0044', 'nc_d2_used'), 'om_d1_victim2', 'nc_d2b', FU2);
+      await settlePatches();
       await check('㉝-c R1-09 跨域 ✗ 己域已消费 nonce 指他域 message_id → 403 CARD_MISMATCH · 零 PATCH · 他域卡面不动', () => {
         assert.equal(rD2B.status, 403, JSON.stringify(rD2B.body));
         assert.equal(rD2B.body.code, 'CARD_MISMATCH');
@@ -1225,6 +1309,7 @@ try {
       issueNonce('nc_legacy_exp', 'DEV-0044', { expiresAt: '2026-12-01T00:00:00Z' });
       const idxLeg = patchLog.length;
       const rLeg = await failClick(cardValueOf('DEV-0044', 'nc_legacy_exp'), 'om_legacy_any', 'nc_leg');
+      await settlePatches();
       await check('㉝-d 未回填（message_id NULL）过期 nonce → 仍 409 STATE_CONFLICT · 零 PATCH（宁停原样）', () => {
         assert.equal(rLeg.status, 409, JSON.stringify(rLeg.body));
         assert.equal(rLeg.body.code, 'STATE_CONFLICT');
@@ -1234,6 +1319,7 @@ try {
       // 同域已消费 nonce 指另一张卡的 message_id → 403（replay 只能补写回本卡，不能拿旧卡改别的卡面）
       const idxReuse = patchLog.length;
       const rReuse = await failClick(cardValueOf('DEV-0040', 'nc_p1'), 'om_a_other', 'nc_reuse');
+      await settlePatches();
       await check('㉝-e 同域已消费 nonce 指另一张卡 message_id → 403 CARD_MISMATCH · 零 PATCH', () => {
         assert.equal(rReuse.status, 403, JSON.stringify(rReuse.body));
         assert.equal(rReuse.body.code, 'CARD_MISMATCH');
@@ -1257,6 +1343,7 @@ try {
       const boundRow = q('SELECT message_id FROM nonce WHERE nonce = ?', 'nc_text_mid');
       const idxText = patchLog.length;
       const rTextMid = await postLive(JSON.stringify(textEventOf(`同意 ${DOM}/DEV-0049 nc_text_mid`)));
+      await settlePatches();
       await check('㉝-f R1-12 文本口令带已回填 message_id 的 nonce → 200 · outcome=accept · 卡面零 PATCH', () => {
         assert.equal(boundRow?.message_id, 'om_text_sent', '夹具须是 sendCard 回填后的行（message_id 非空）');
         assert.equal(rTextMid.status, 200, JSON.stringify(rTextMid.body));
@@ -1273,10 +1360,13 @@ try {
       const idxPf = patchLog.length;
       patchFail = true;
       const rPf = await failClick(cardValueOf('DEV-0046', 'nc_p8'), 'om_h', 'nc_pf');
+      const pfArrived = await waitPatched(idxPf + 1);
       patchFail = false;
       await check('㉞ 失败点击 + 改卡面也失败 → 仍 409 STATE_CONFLICT · 回执不带 card_update · 不抛 500', () => {
         assert.equal(rPf.status, 409, JSON.stringify(rPf.body));
         assert.equal(rPf.body.code, 'STATE_CONFLICT');
+        assert.equal(rPf.body.card_update, undefined);
+        assert.ok(pfArrived, 'PATCH 须发过一次（只是被拒）');
         assert.equal(patchLog.length, idxPf + 1, 'PATCH 须发过一次（只是被拒）');
         assert.equal(consumedOf('nc_p8'), null, '内核拒绝须释放 nonce');
       });
@@ -1362,12 +1452,29 @@ try {
         casForceFail = true;
         idxCas1 = patchLog.length;
         rCas1 = await failClick(cardValueOf('DEV-0047', 'nc_cas1'), 'om_cas', 'nc_cas_a');
-        idxCas2 = patchLog.length;
-        rCas2 = await failClick(cardValueOf('DEV-0048', 'nc_cas2'), 'om_cas2', 'nc_cas_b');
         casForceFail = false;
       } finally {
         db.prepare = origPrepare;
       }
+      // 先等 ㊴ 那次补写抵达，再取 ㊵ 的基线：否则 ㊴ 的后台 PATCH 会在 ㊵ 的计数窗口里落，判成「未决也改了卡面」
+      await waitPatched(idxCas1 + 1);
+      const origPrepare2 = db.prepare.bind(db);
+      db.prepare = (sql) => {
+        const stmt = origPrepare2(sql);
+        if (casForceFail && typeof sql === 'string' && sql.includes('SET consumed_at = ?')) {
+          return { run: () => ({ changes: 0 }) };
+        }
+        return stmt;
+      };
+      try {
+        casForceFail = true;
+        idxCas2 = patchLog.length;
+        rCas2 = await failClick(cardValueOf('DEV-0048', 'nc_cas2'), 'om_cas2', 'nc_cas_b');
+        casForceFail = false;
+      } finally {
+        db.prepare = origPrepare2;
+      }
+      await settlePatches(); // ㊵ 的「未决不动卡面」是负向判据：须等后台窗口过了再判
       await check('㊴ 并发输家出口（CAS changes=0）· 审批已决 → 仍 409 · 补写结果卡「已同意」· 库不动', () => {
         assert.equal(rCas1.status, 409, JSON.stringify(rCas1.body));
         assert.equal(rCas1.body.code, 'STATE_CONFLICT');
@@ -1423,6 +1530,7 @@ try {
       // ㊶ 签署成功：标题取自卡上的 display（①级），操作人取 org_node.name（u1 → 甲）
       issueNonce('nc_f8_1', 'DEV-0050', { messageId: 'om_f8_1' });
       const r50 = await failClick(shownValueOf('DEV-0050', 'nc_f8_1', { title: '张三的差旅报销', type_name: '技术开发对象（新单）', submitter_name: 'b.triage', note: '发票齐全' }), 'om_f8_1', 'nc_f8_tag1');
+      await waitFace('om_f8_1');
       await check('㊶ 签成 → 结果卡标题取卡上 display 的标题 · 正文操作人是人名（org_node.name）', () => {
         assert.equal(r50.status, 200, JSON.stringify(r50.body));
         assert.equal(outcomeOf('DEV-0050'), 'accept');
@@ -1435,6 +1543,7 @@ try {
       db.exec(`UPDATE object_state SET version = 3 WHERE object_ref = 'DEV-0051'`);
       issueNonce('nc_f8_2', 'DEV-0051', { messageId: 'om_f8_2' });
       const r51 = await failClick(shownValueOf('DEV-0051', 'nc_f8_2', { title: '李四的采购申请' }), 'om_f8_2', 'nc_f8_tag2');
+      await waitFace('om_f8_2');
       await check('㊷ 内核拒绝 → 未通过卡标题取 display · 正文先给人话 · 错误码进小字行 · nonce 释放', () => {
         assert.equal(r51.status, 409, JSON.stringify(r51.body));
         assert.equal(r51.body.code, 'STATE_CONFLICT');
@@ -1448,6 +1557,7 @@ try {
       // ㊸ 缺料回落：卡上没塞标题 → 标题位回落编号（B 前库里也没有 title），小字行不带空段
       issueNonce('nc_f8_3', 'DEV-0052', { messageId: 'om_f8_3' });
       const r52 = await failClick(cardValueOf('DEV-0052', 'nc_f8_3'), 'om_f8_3', 'nc_f8_tag3');
+      await waitFace('om_f8_3');
       await check('㊸ 卡上无展示料 → 标题回落编号 · 小字行不带空段 · 旧卡（发卡时没塞料）仍办得成', () => {
         assert.equal(r52.status, 200, JSON.stringify(r52.body));
         assert.equal(outcomeOf('DEV-0052'), 'accept');
@@ -1459,6 +1569,7 @@ try {
       // ㊹ 反向守卫：卡上的 display 标题被改 → 旧 nonce 仍验得过（display 不入摘要），卡面按改后的显示
       issueNonce('nc_f8_4', 'DEV-0053', { messageId: 'om_f8_4' });
       const r53 = await failClick(shownValueOf('DEV-0053', 'nc_f8_4', { title: '标题被人改过' }), 'om_f8_4', 'nc_f8_tag4');
+      await waitFace('om_f8_4');
       await check('㊹ 改卡上的 display 标题 → 旧 nonce 仍验得过并签成（display 不入摘要）· 卡面按卡上所载显示', () => {
         assert.equal(r53.status, 200, JSON.stringify(r53.body));
         assert.equal(outcomeOf('DEV-0053'), 'accept');
@@ -1473,6 +1584,7 @@ try {
         'om_f8_5',
         'nc_f8_tag5'
       );
+      await waitFace('om_f8_5');
       await check('㊺ display 夹带 token / secret / 假 nonce → 不上屏 · 不进回执 · 签署只认 value.nonce', () => {
         // DEV-0050 的审批已由 ㊶ 签成：这一击是「另一枚未消费 nonce 点已决审批」→ 走内核拒绝出口，409
         assert.equal(r50b.status, 409, JSON.stringify(r50b.body));
@@ -1500,6 +1612,7 @@ try {
       });
       issueNonce('nc_f8_6', 'DEV-0054', { messageId: 'om_f8_6' });
       const r54 = await failClick(cardValueOf('DEV-0054', 'nc_f8_6'), 'om_f8_6', 'nc_f8_tag6');
+      await waitFace('om_f8_6');
       await check('㊻-a 签成 · 卡上无标题 → 结果卡标题取库里的 title', () => {
         assert.equal(r54.status, 200, JSON.stringify(r54.body));
         assert.equal(titleOfCard('om_f8_6'), '已同意：库里给的标题0');
@@ -1508,20 +1621,26 @@ try {
       db.exec(`UPDATE object_state SET version = 3 WHERE object_ref = 'DEV-0055'`);
       issueNonce('nc_f8_7', 'DEV-0055', { messageId: 'om_f8_7' });
       const r55 = await failClick(cardValueOf('DEV-0055', 'nc_f8_7'), 'om_f8_7', 'nc_f8_tag7');
+      await waitFace('om_f8_7');
       await check('㊻-b 内核拒绝 · 卡上无标题 → 未通过卡标题取库里的 title', () => {
         assert.equal(r55.status, 409, JSON.stringify(r55.body));
         assert.equal(titleOfCard('om_f8_7'), '这张卡办不了：库里给的标题1');
         assert.equal(noteOfCard('om_f8_7'), 'DEV-0055 · v1 · STATE_CONFLICT');
       });
       // 已用过出口补写：DEV-0054 已由 ㊻-a 签成，同一枚 nonce 再点 → 补写结果卡，标题仍取得到
+      //     （同一张卡 message_id 复用：等的是「新一次 PATCH 抵达」，不是等卡面出现）
+      const idx54b = patchLog.length;
       const r54b = await failClick(cardValueOf('DEV-0054', 'nc_f8_6'), 'om_f8_6', 'nc_f8_tag6b');
+      await waitPatched(idx54b + 1);
       await check('㊻-c 已用过补写结果卡 · 卡上无标题 → 标题仍取库里的 title', () => {
         assert.equal(r54b.status, 409, JSON.stringify(r54b.body));
+        assert.equal(lastPatch(idx54b)?.card.header.title.content, '已同意：库里给的标题0', '补写那次 PATCH 带的就是库里的 title');
         assert.equal(titleOfCard('om_f8_6'), '已同意：库里给的标题0');
       });
       // ㊼ display 优先于库：卡上塞了标题就用卡上的，不被库值盖掉（卡是那一刻看到的，库可能已改）
       issueNonce('nc_f8_8', 'DEV-0056', { messageId: 'om_f8_8' });
       const r56 = await failClick(shownValueOf('DEV-0056', 'nc_f8_8', { title: '卡上写的标题' }), 'om_f8_8', 'nc_f8_tag8');
+      await waitFace('om_f8_8');
       await check('㊼ 卡上有标题 → 优先于库里的 title（display 优先）', () => {
         assert.equal(r56.status, 200, JSON.stringify(r56.body));
         assert.equal(titleOfCard('om_f8_8'), '已同意：卡上写的标题');
@@ -1550,6 +1669,7 @@ try {
       const beforeRc1 = rcOf()?.hits ?? 0;
       issueNonce('nc_rej_1', 'DEV-0060', { action: 'reject', messageId: 'om_rej_1' });
       const rRej1 = await failClick(cardValueOf('DEV-0060', 'nc_rej_1', { action: 'reject' }), 'om_rej_1', 'nc_rej_tag1');
+      await waitFace('om_rej_1');
       await check('㉑-① 飞书点卡「拒绝」成功 → reason_count SIGNER_REJECTED hits +1 · reason_counted=true · reason_hits>=1', () => {
         assert.equal(rRej1.status, 200, JSON.stringify(rRej1.body));
         assert.equal(rRej1.body.ok, true);
@@ -1560,7 +1680,7 @@ try {
         assert.ok(rRej1.body.reason_hits >= 1);
         assert.equal(rRej1.body.reason_candidate, null);
         assert.equal(rcOf()?.hits, beforeRc1 + 1);
-        assert.deepEqual(rRej1.body.card_update, { ok: true });
+        assert.equal(rRej1.body.card_update, undefined, '卡 C-A2：改卡面后台落，回执不带 card_update');
         assert.equal(cardFace.get('om_rej_1')?.header?.title?.content, '已拒绝：DEV-0060');
       });
 
@@ -1619,7 +1739,8 @@ try {
       } finally {
         db.exec('DROP TRIGGER IF EXISTS trg_fail_reason_count');
       }
-      await check('㉑-④ 记忆写抛错隔离（触发器报错）→ 仍 200 · outcome=reject · reason_counted=false · 回执脱敏收敛 · card_update.ok=true', () => {
+      await waitFace('om_rej_fail1');
+      await check('㉑-④ 记忆写抛错隔离（触发器报错）→ 仍 200 · outcome=reject · reason_counted=false · 回执脱敏收敛 · 卡面仍改成「已拒绝」', () => {
         assert.equal(rRejFail1.status, 200, JSON.stringify(rRejFail1.body));
         assert.equal(rRejFail1.body.ok, true);
         assert.equal(outcomeOf('DEV-0064'), 'reject', '记账抛错不得回滚已落账的退回');
@@ -1632,8 +1753,8 @@ try {
         );
         const errText = JSON.stringify(rRejFail1.body.reason_count_error);
         assert.doesNotMatch(errText, /ERR_SQLITE_ERROR|SQLITE|reason_count|simulated|trg_fail/i, '不得透出底层驱动码、表名或触发器细节');
-        assert.deepEqual(rRejFail1.body.card_update, { ok: true }, '记账抛错不得阻断卡面 PATCH');
-        assert.equal(cardFace.get('om_rej_fail1')?.header?.title?.content, '已拒绝：DEV-0064');
+        assert.equal(rRejFail1.body.card_update, undefined, '卡 C-A2：改卡面后台落，回执不带 card_update');
+        assert.equal(cardFace.get('om_rej_fail1')?.header?.title?.content, '已拒绝：DEV-0064', '记账抛错不得阻断卡面 PATCH（后台仍落）');
       });
 
       // ㉑-④b recordReason 返回 !counted.ok（非抛错分支）同样失败隔离
@@ -1651,15 +1772,16 @@ try {
       } finally {
         db.prepare = origPrepareRej;
       }
-      await check('㉑-④b recordReason 返回 !ok 隔离 → 仍 200 · outcome=reject · reason_counted=false · reason_count_error=ANCHOR_NOT_FOUND · card_update.ok=true', () => {
+      await waitFace('om_rej_fail2');
+      await check('㉑-④b recordReason 返回 !ok 隔离 → 仍 200 · outcome=reject · reason_counted=false · reason_count_error=ANCHOR_NOT_FOUND · 卡面仍改成「已拒绝」', () => {
         assert.equal(rRejFail2.status, 200, JSON.stringify(rRejFail2.body));
         assert.equal(rRejFail2.body.ok, true);
         assert.equal(outcomeOf('DEV-0065'), 'reject');
         assert.equal(rRejFail2.body.reason_counted, false, JSON.stringify(rRejFail2.body));
         assert.equal(rRejFail2.body.reason_count_error?.code, 'ANCHOR_NOT_FOUND');
         assert.ok(typeof rRejFail2.body.reason_count_error?.message === 'string' && rRejFail2.body.reason_count_error.message.length > 0);
-        assert.deepEqual(rRejFail2.body.card_update, { ok: true });
-        assert.equal(cardFace.get('om_rej_fail2')?.header?.title?.content, '已拒绝：DEV-0065');
+        assert.equal(rRejFail2.body.card_update, undefined, '卡 C-A2：改卡面后台落，回执不带 card_update');
+        assert.equal(cardFace.get('om_rej_fail2')?.header?.title?.content, '已拒绝：DEV-0065', 'recordReason !ok 不得阻断卡面 PATCH（后台仍落）');
       });
 
       // ㉑-⑤ 时钟透传：显式注入 now → reason_count.last_seen_at 与 nonce.consumed_at 严格一致（无时钟漂移）
@@ -1688,6 +1810,7 @@ try {
         if (prevHostToken === undefined) delete process.env.SOFAGENT_HOST_TOKEN;
         else process.env.SOFAGENT_HOST_TOKEN = prevHostToken;
       }
+      await waitFace('om_rej_clock');
       await check('㉑-⑤ 拒绝记账时钟透传 → reason_count.last_seen_at 与 nonce.consumed_at 严格一致', () => {
         assert.equal(rRejClock.status, 200, JSON.stringify(rRejClock.payload));
         assert.equal(rRejClock.payload.reason_counted, true, JSON.stringify(rRejClock.payload));
@@ -1700,7 +1823,9 @@ try {
       // ㉑-⑥ 同卡重放不双记（已消费 reject nonce 重放 → 409 · reason_count 与候选数均不增 · 卡面保持已拒绝）
       const rcBeforeReplay = rcOf();
       const candCountBeforeReplay = db.prepare('SELECT COUNT(*) AS n FROM memory_candidate').get().n;
+      const idxRejReplay = patchLog.length;
       const rRejReplay = await failClick(cardValueOf('DEV-0066', 'nc_rej_clock', { action: 'reject' }), 'om_rej_clock', 'nc_rej_replay_tag');
+      await waitPatched(idxRejReplay + 1); // 已用过出口会补写同一张结果卡：等它落完再判卡面终态
       await check('㉑-⑥ 已拒绝卡片同 nonce 重放 → 409 STATE_CONFLICT · reason_count 不双记 · 候选不增 · 卡面保持已拒绝', () => {
         assert.equal(rRejReplay.status, 409, JSON.stringify(rRejReplay.body));
         assert.equal(rRejReplay.body.code, 'STATE_CONFLICT');
@@ -1717,6 +1842,74 @@ try {
     delete process.env.FEISHU_BASE;
     delete process.env.FEISHU_APP_ID;
     delete process.env.FEISHU_APP_SECRET;
+  }
+
+  // ㉓ 卡 C-A1：点击路径回执带飞书 toast（即时反馈）；文本口令路径不带（文本无 toast 概念）
+  //     背景：PATCH 卡面要先过 egress gate 再等飞书（10s 超时），串在响应前最坏 20s+ 才回，人看到「点了同意没反应」。
+  //     现改：toast 随 HTTP 回执即到，PATCH 后台落。状态码与 code / message 一律不变。
+  {
+    db.exec(`
+      INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+        VALUES ('DEV-0070','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+      INSERT INTO handoff_record VALUES ('rc_70', 70, '${DOM}', 't-70', 'DEV-0070',
+        'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+      INSERT INTO approval VALUES ('ap_70', 70, '${DOM}','sign','task','t-70','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+    `);
+    approvalOf['DEV-0070'] = { approval_id: 'ap_70', task: 't-70', params: { object_ref: 'DEV-0070', expected_version: 1 } };
+
+    // ① 点「同意」签成 → 200 · toast.type=success · content=已同意 · 原 ok/result 字段保留
+    issueNonce('nc_toast_ok', 'DEV-0070');
+    const rToastOk = await postLive(JSON.stringify(eventOf('DEV-0070', 'nc_toast_ok')));
+    await check('㉓-① 点卡签成 → 200 · toast.type=success · content「已同意」· ok/result 原字段保留', () => {
+      assert.equal(rToastOk.status, 200, JSON.stringify(rToastOk.body));
+      assert.equal(rToastOk.body.toast?.type, 'success', JSON.stringify(rToastOk.body.toast));
+      assert.equal(rToastOk.body.toast?.content, '已同意');
+      assert.equal(rToastOk.body.ok, true, '原有 ok 字段不动');
+      assert.equal(rToastOk.body.result?.ok, true, '原有 result 字段不动');
+      assert.equal(outcomeOf('DEV-0070'), 'accept');
+    });
+
+    // ② 同一张卡再点 → 409 STATE_CONFLICT · toast.type=error · content 含「已经处理」
+    const rToastUsed = await postLive(JSON.stringify(eventOf('DEV-0070', 'nc_toast_ok')));
+    await check('㉓-② 已用过的卡再点 → 409 · toast.type=error · content 含「已经处理」· code 不变', () => {
+      assert.equal(rToastUsed.status, 409, JSON.stringify(rToastUsed.body));
+      assert.equal(rToastUsed.body.code, 'STATE_CONFLICT', '状态码与 code 不变（测试依赖）');
+      assert.equal(rToastUsed.body.message, '该卡片已用过', 'message 不变');
+      assert.equal(rToastUsed.body.toast?.type, 'error', JSON.stringify(rToastUsed.body.toast));
+      assert.match(rToastUsed.body.toast?.content ?? '', /已经处理/);
+    });
+
+    // ③ 文本口令路径（viaText）签成 → 200 落账，但回执**不含** toast 字段
+    db.exec(`
+      INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+        VALUES ('DEV-0071','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+      INSERT INTO handoff_record VALUES ('rc_71', 71, '${DOM}', 't-71', 'DEV-0071',
+        'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+      INSERT INTO approval VALUES ('ap_71', 71, '${DOM}','sign','task','t-71','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+    `);
+    approvalOf['DEV-0071'] = { approval_id: 'ap_71', task: 't-71', params: { object_ref: 'DEV-0071', expected_version: 1 } };
+    issueNonce('nc_toast_text', 'DEV-0071');
+    const rToastText = await postLive(JSON.stringify(textEventOf(`同意 ${DOM}/DEV-0071 nc_toast_text`)));
+    await check('㉓-③ 文本口令签成 → 200 落账 · 回执不含 toast 字段（文本无 toast 概念）', () => {
+      assert.equal(rToastText.status, 200, JSON.stringify(rToastText.body));
+      assert.equal(outcomeOf('DEV-0071'), 'accept');
+      assert.equal('toast' in rToastText.body, false, JSON.stringify(rToastText.body));
+    });
+
+    // ④ 内核拒绝 → toast 用内核原话；404 未知 nonce → toast「卡片不存在或已失效」
+    issueNonce('nc_toast_stale', 'DEV-0070');
+    const rToastStale = await postLive(JSON.stringify(eventOf('DEV-0070', 'nc_toast_stale')));
+    await check('㉓-④ 内核拒绝 → 409 · toast.type=error · content 是内核原话（版本过期）', () => {
+      assert.equal(rToastStale.status, 409, JSON.stringify(rToastStale.body));
+      assert.equal(rToastStale.body.toast?.type, 'error');
+      assert.match(rToastStale.body.toast?.content ?? '', /版本过期/, JSON.stringify(rToastStale.body.toast));
+    });
+    const rToastGhost = await postLive(JSON.stringify(eventOf('DEV-0070', 'nc_toast_never_issued')));
+    await check('㉓-⑤ 未知 nonce → 404 · toast.type=error · content「卡片不存在或已失效」', () => {
+      assert.equal(rToastGhost.status, 404, JSON.stringify(rToastGhost.body));
+      assert.equal(rToastGhost.body.toast?.type, 'error');
+      assert.equal(rToastGhost.body.toast?.content, '卡片不存在或已失效');
+    });
   }
 
   // ㉒ 超限体 413 真送达（净收紧）：此前 readBody 超限即 req.destroy()，socket 先断、413 后写，

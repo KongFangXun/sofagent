@@ -613,7 +613,8 @@ export function toFeishuCardFailed({ object_ref: objectRef, version, code, messa
 /**
  * 改一张已发出的卡片（PATCH /open-apis/im/v1/messages/{message_id}）。
  * 只对 `interactive` 卡有效、飞书限 14 天内；`content` 必须是 JSON **串**（嵌套对象会被拒）。
- * **一律不抛**：调用方（回调）已经落账成功，改卡面失败只该记进回执 `card_update`，不该把签署拖成 500。
+ * **一律不抛**：调用方（回调）已经落账成功，改卡面失败只该记进服务端日志，不该把签署拖成 500。
+ * 回调侧现为 fire-and-forget（PATCH 在 HTTP 响应之后后台落），结果不进回执。
  * 无凭证按既有码 FEISHU_NOT_CONFIGURED 拒（与 sendCard 同口径：不 mock 改卡）。
  * @returns {Promise<{ok:true, message_id:string}|{ok:false, code:string, message:string}>}
  */
