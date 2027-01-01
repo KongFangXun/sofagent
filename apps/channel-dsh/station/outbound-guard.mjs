@@ -315,7 +315,7 @@ export function buildAlertText(info = {}) {
   const checks = Array.isArray(info.checks) ? info.checks.filter((c) => c && c.ok === false).slice(0, 4) : [];
   if (checks.length) {
     lines.push('失败检查：' + checks.map((c) => {
-      // 保留 #（规则名形如「规则#3」），其余非标识字符剥掉
+      // 保留 #（检查名形如 sofagent-core-v2#1，# 后是序号）；非 ASCII 字符仍剥
       const nm = String(c.name || 'check').replace(/[^A-Za-z0-9._#-]/g, '').slice(0, 50) || 'check';
       const rc = Number.isInteger(c.rc) ? c.rc : -1;
       return `${nm} rc=${rc}`;
@@ -329,8 +329,10 @@ export function buildAlertText(info = {}) {
   if (detailParts.length) lines.push('详情：' + detailParts.join(' ｜ '));
   const ov = Number.isInteger(info.suppressedOverflow) && info.suppressedOverflow > 0 ? info.suppressedOverflow : 0;
   if (ov > 0) lines.push(`另有 ${ov} 条限流告警已合并`);
-  // hint 是仓内常量、不含外部输入，不脱敏直接拼（外发前 sendFeishuTextAlert 还会整体过一遍 guardOutboundText）
-  if (ALERT_HINTS[kind]) lines.push(ALERT_HINTS[kind]);
+  // hint 优先取 info.hint（调用方按分支给的专属动作），无则回落 ALERT_HINTS[kind]；
+  // 两者都是仓内常量、不含外部输入，不脱敏直接拼（外发前 sendFeishuTextAlert 还会整体过一遍 guardOutboundText）
+  const hint = typeof info.hint === 'string' && info.hint ? info.hint : ALERT_HINTS[kind];
+  if (hint) lines.push(hint);
   return [...lines.join('\n')].slice(0, 1400).join('');
 }
 

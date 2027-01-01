@@ -354,7 +354,8 @@ test('5. 写口 r.error 精确「task 不存在」（setResult / transitionTask�
 
 // ── 5c（卡 C-B2/B3）. http_task_404 告警：emit 前读 task_link——有行按「中心库有、s1a 表无」改 detail；无行用「桥调任务接口返回不存在」；按票一次性（到期不再 emit）
 test('5c. http_task_404 告警 detail 按 task_link 有无分流 · readTaskLink 抛错按无行 · rec.httpTaskAlerted 已置则到期再失败 0 新告警', async () => {
-  // (a) task_link 有行 → detail「任务在中心库但不在 s1a 表（DSH 工单非 board 任务）」（不带「无需处理」——hint 行已有，卡 C 收口去重）；kind 仍 http_task_404（标题「桥读不到任务」+ hint「无需处理」）
+  // (a) task_link 有行 → detail「任务在中心库但不在 s1a 表（DSH 工单非 board 任务）」+ 专属 hint「已停止跟进，无需处理」
+  //     （S2b：任务不在 s1a 表，重试必然再 404，默认 hint「自动重试」对它是误导）；kind 仍 http_task_404（标题「桥读不到任务」）
   const ca = mkCase('w404-linked', { preState: { 'tk-w404-la': submittedPre('tk-w404-la') }, alertChat: true });
   const ma = mkHttpMock({
     setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
@@ -365,13 +366,16 @@ test('5c. http_task_404 告警 detail 按 task_link 有无分流 · readTaskLink
   assert.equal(ca.alerts.length, 1, '首次 404 发 1 条告警');
   assert.ok(ca.alerts[0].includes('【桥读不到任务】'), ca.alerts[0]);
   assert.ok(ca.alerts[0].includes('任务在中心库但不在 s1a 表（DSH 工单非 board 任务）'), ca.alerts[0]);
+  // 专属 hint 落在告警里；默认 hint 的「自动重试」不得出现（重试必然再 404）
+  assert.ok(ca.alerts[0].includes('DSH 工单非 board 任务，桥已停止跟进，无需处理'), ca.alerts[0]);
+  assert.ok(!ca.alerts[0].includes('自动重试'), `linked 分支不得带「自动重试」：${ca.alerts[0]}`);
   // 「无需处理」全文恰出现 1 次（只在 hint 行），detail 不再重复
   assert.equal(ca.alerts[0].split('无需处理').length - 1, 1, `「无需处理」应只在 hint 行出现 1 次：${ca.alerts[0]}`);
   assert.ok(!ca.alerts[0].includes('桥已冷却，无需处理'), ca.alerts[0]);
   assert.ok(ma.calls.includes('readTaskLink'), 'emit 前须读 task_link');
   assert.equal(ca.recOnDisk('tk-w404-la').httpTaskAlerted, true);
 
-  // (b) task_link 无行（null）→ detail「桥调任务接口返回不存在」
+  // (b) task_link 无行（null）→ detail「桥调任务接口返回不存在」；hint 回落默认「自动重试」（无行分支口径不变）
   const cb = mkCase('w404-nolink', { preState: { 'tk-w404-nl': submittedPre('tk-w404-nl') }, alertChat: true });
   const mb = mkHttpMock({
     setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
@@ -381,6 +385,8 @@ test('5c. http_task_404 告警 detail 按 task_link 有无分流 · readTaskLink
   assert.equal(cb.alerts.length, 1);
   assert.ok(cb.alerts[0].includes('桥调任务接口返回不存在'), cb.alerts[0]);
   assert.ok(!cb.alerts[0].includes('任务在中心库'), cb.alerts[0]);
+  assert.ok(cb.alerts[0].includes('自动重试'), `无行分支应带默认 hint「自动重试」：${cb.alerts[0]}`);
+  assert.ok(!cb.alerts[0].includes('已停止跟进'), cb.alerts[0]);
 
   // (c) readTaskLink 抛错（403/网络）→ 按无行处理，不影响冷却落盘与告警
   const cc = mkCase('w404-linkerr', { preState: { 'tk-w404-le': submittedPre('tk-w404-le') }, alertChat: true });

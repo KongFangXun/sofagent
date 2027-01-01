@@ -291,6 +291,14 @@ test('buildAlertText_卡 C-B1 人话化：无「未代签」尾巴 · gate_block
   const nf = buildAlertText({ kind: 'http_task_404', ticketId: 'tk-nf', repo: 'sofagent', detail: '桥调任务接口返回不存在' });
   assert.ok(nf.includes('桥读不到任务'), nf);
   assert.ok(nf.includes('无需处理'), nf);
+  // ③-b hint 优先级：info.hint 存在即覆盖 ALERT_HINTS[kind]；空串/非字符串回落默认；无 hint 的 kind 传 hint 也生效
+  const nfHinted = buildAlertText({ kind: 'http_task_404', ticketId: 'tk-nf', repo: 'sofagent', detail: '任务在中心库但不在 s1a 表（DSH 工单非 board 任务）', hint: '该票为 DSH 工单非 board 任务，桥已停止跟进，无需处理。' });
+  assert.ok(nfHinted.includes('桥已停止跟进，无需处理'), nfHinted);
+  assert.ok(!nfHinted.includes('自动重试'), `info.hint 应覆盖默认 hint：${nfHinted}`);
+  assert.equal(nfHinted.split('无需处理').length - 1, 1, `「无需处理」只在 hint 行出现 1 次：${nfHinted}`);
+  assert.ok(buildAlertText({ kind: 'http_task_404', ticketId: 'tk-nf', repo: 'r', hint: '' }).includes('自动重试'), '空串 hint 回落默认');
+  assert.ok(buildAlertText({ kind: 'http_task_404', ticketId: 'tk-nf', repo: 'r', hint: 42 }).includes('自动重试'), '非字符串 hint 回落默认');
+  assert.ok(buildAlertText({ kind: 'chat_reply_superseded', ticketId: 'tk-c', repo: 'r', hint: '自定义动作。' }).endsWith('自定义动作。'), '无默认 hint 的 kind 传 hint 也生效');
   // chat_reply_superseded 无 hint：只有标题行（无详情时），不凭空多出「需…」动作行
   const chat = buildAlertText({ kind: 'chat_reply_superseded', ticketId: 'tk-c', repo: 'r' });
   assert.equal(chat, '【闲聊回复被取代】tk-c · r');

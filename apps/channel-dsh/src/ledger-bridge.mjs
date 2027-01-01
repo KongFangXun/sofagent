@@ -2931,12 +2931,15 @@ export async function syncTicket(ticket, deps = {}) {
             try { taskLinkRow = await http.readTaskLink(sessionId); } catch { taskLinkRow = null; }
           }
           const linked = Boolean(taskLinkRow && typeof taskLinkRow === 'object' && taskLinkRow.task_id);
-          // detail 不重复「无需处理」——hint 行（ALERT_HINTS.http_task_404）已说清动作，detail 只讲事实
+          // detail 不重复「无需处理」——hint 行说清动作，detail 只讲事实。
+          // linked 分支带专属 hint：任务不在 s1a 表，冷却到期重试必然再 404，默认 hint「自动重试」对它是误导；
+          // 无行/读不到分支不传 hint，回落 ALERT_HINTS.http_task_404（自动重试口径不变）。
           const detail = linked
             ? '任务在中心库但不在 s1a 表（DSH 工单非 board 任务）'
             : '桥调任务接口返回不存在';
+          const hint = linked ? '该票为 DSH 工单非 board 任务，桥已停止跟进，无需处理。' : undefined;
           try {
-            await emitStationAlert('http_task_404', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'http_task_404', reasonCode: 'NOT_FOUND', detail }, 'http-task-404:' + ticket.id, { env, st, rec, nowMs: nowFn() }, deps);
+            await emitStationAlert('http_task_404', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'http_task_404', reasonCode: 'NOT_FOUND', detail, hint }, 'http-task-404:' + ticket.id, { env, st, rec, nowMs: nowFn() }, deps);
           } catch { /* 告警失败不影响冷却落盘 */ }
           rec.httpTaskAlerted = true;
         }
