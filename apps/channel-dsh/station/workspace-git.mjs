@@ -325,10 +325,12 @@ const CLEANUP_GIT_ENV = Object.freeze({
  * Post-ticket cleanup of DSH worktrees under `workRoot`, named `<skill>-<ticketId 前 12 位>`.
  *
  * 设计要点 / Design:
- *   - 只做 `git worktree remove`，**绝不加强制参数**：脏树/被锁 → rc≠0 → 记 skip，不抛、不 rmSync 目录。
- *   - **不删分支**（`agent/<name>` 留给 DSH 自己清，它可能还要引用）。
- *   - mirror 取法：`git -C <dir> rev-parse --git-common-dir` → realpath，即 worktree 所属主仓的 git 目录
- *     （bare 仓是 `mirror.git` 本身、非 bare 是 `<main>/.git`），直接作 `git -C` 目标；不取父目录——bare 场景取父目录会落到仓库外。
+ *   - 目录+分支一起清；DSH 本体不清分支（其 removeCheckout 文档明写 "The branch is never deleted"）。
+ *   - 原子语义：先 `merge-base --is-ancestor agent/<name> HEAD` 只读门禁——未合并 → 目录与分支都不动，记 skip；
+ *     已合并 → `worktree remove` → `branch -d`（**不带 -D**）。不能先 `branch -d`：git 拒删被 worktree 检出中的分支。
+ *   - `worktree remove` **绝不加强制参数**：脏树/被锁 → rc≠0 → 分支保留、目录不动，记 skip，不抛、不 rmSync 目录。
+ *   - 主仓取法：`git -C <dir> rev-parse --git-common-dir` → realpath，即 worktree 所属主仓的 git 目录
+ *     （bare 主仓是 `<repo>.git` 本身、非 bare 主仓是 `<main>/.git`），直接作 `git -C` 目标；不取父目录——bare 场景取父目录会落到仓库外。
  *   - 尽力而为：任何一步失败只 log，绝不抛；返回 `{ removed, skipped }` 供调用方观测。
  */
 export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gitBin = 'git', log = () => {} } = {}) {
@@ -360,23 +362,41 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
     let realDir = null;
     try { realDir = fs.realpathSync(dir); } catch { realDir = null; }
     if (!realDir) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (realpath failed)`); continue; }
-    // 找 mirror：worktree 的 git-common-dir 是绝对路径或相对 worktree 的路径，realpath 后直接作 -C 目标
+    // 找主仓：worktree 的 git-common-dir 是绝对路径或相对 worktree 的路径，realpath 后直接作 -C 目标
     const common = run(['-C', realDir, 'rev-parse', '--git-common-dir']);
     const commonPath = common.status === 0 ? common.stdout.trim() : '';
     if (!commonPath) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (no git-common-dir)`); continue; }
-    let mirror = null;
-    try { mirror = fs.realpathSync(path.resolve(realDir, commonPath)); } catch { mirror = null; }
-    if (!mirror) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (mirror resolve failed)`); continue; }
+    let mainGitDir = null;
+    try { mainGitDir = fs.realpathSync(path.resolve(realDir, commonPath)); } catch { mainGitDir = null; }
+    if (!mainGitDir) { skipped.push(dir); log(`worktree-cleanup: skip ${ent.name} (main repo resolve failed)`); continue; }
 
-    const rm = run(['-C', mirror, 'worktree', 'remove', realDir]);
-    if (rm.status === 0) {
+    // 第一步：只读门禁——分支 agent/<name> 是否已合入主仓 HEAD。
+    // Read-only gate: is agent/<name> already merged into the main repo's HEAD?
+    // 不能先 `branch -d`：git 拒删「被 worktree 检出中」的分支（cannot delete branch used by worktree），
+    // 故用 merge-base --is-ancestor 做判定；未合并 → 目录分支都不动，原子 skip。
+    const branch = 'agent/' + path.basename(realDir);
+    const anc = run(['-C', mainGitDir, 'merge-base', '--is-ancestor', branch, 'HEAD']);
+    if (anc.status !== 0) {
+      skipped.push(dir);
+      log(`worktree-cleanup: skip ${ent.name} (branch unmerged) [rc=${anc.status}]`);
+      continue;
+    }
+    // 第二步：分支已合并，先移除 worktree 目录（不 force：脏树/locked → rc≠0 → 分支保留、只记 skip）。
+    const rm = run(['-C', mainGitDir, 'worktree', 'remove', realDir]);
+    if (rm.status !== 0) {
+      const why = /dirty|modified|untracked|contain/iu.test(rm.stderr) ? 'dirty or locked' : (rm.status === -1 ? 'timeout or spawn error' : `rc=${rm.status}`);
+      skipped.push(dir);
+      log(`worktree-cleanup: skip ${ent.name} (dirty or locked) [${why}]`);
+      continue;
+    }
+    // 第三步：目录已清，再删分支（不带 -D；门禁已确认合并，正常 rc=0；万一 rc≠0 只记 skip，不 force）。
+    const bd = run(['-C', mainGitDir, 'branch', '-d', branch]);
+    if (bd.status === 0) {
       removed.push(dir);
       log(`worktree-cleanup: removed ${ent.name}`);
     } else {
-      // 脏树 / locked / 其他：不 force，不手动删目录，只记 skip
       skipped.push(dir);
-      const why = /dirty|modified|untracked|contain/iu.test(rm.stderr) ? 'dirty' : (rm.status === -1 ? 'timeout or spawn error' : `rc=${rm.status}`);
-      log(`worktree-cleanup: skip ${ent.name} (dirty or locked) [${why}]`);
+      log(`worktree-cleanup: skip ${ent.name}: worktree removed but branch delete failed [rc=${bd.status}]`);
     }
   }
   return { removed, skipped };

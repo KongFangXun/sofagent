@@ -308,14 +308,17 @@ test('R3 isLocalConfigKeyAllowed 放行 tagopt 与 branch vscode-merge-base 且�
 });
 
 /**
- * cleanupEndedWorktree（DECISIONS 0232 §一）：票结后清 DSH worktree。
- * 用真实 bare 仓 + 真实 worktree 测，不 mock git；只验三态：干净清 / 脏跳过 / 不存在。
- * 夹具：bare 主仓 + 主 worktree（main）+ 一个 DSH 风格 `<skill>-<ticket12>` worktree。
+ * cleanupEndedWorktree（DECISIONS 0232 §一）：票结后清 DSH worktree + agent/<name> 分支（目录+分支一起清）。
+ * 用真实 bare 仓 + 真实 worktree 测，不 mock git。
+ * 夹具：bare 主仓 + 主 worktree（main）+ 一个 DSH 风格 `<skill>-<ticket12>` worktree（分支 `agent/<name>`）。
+ * 顺序：merge-base 门禁（只读）→ worktree remove → branch -d；五态：
+ * ① 干净+已合并 → 清 · ② 脏树 → skip（分支保留）· ③ 目录不存在 → 空 · ④ 分支未合并 → 都不动 · ⑤ worktree lock → skip（分支保留）
  */
 describe('cleanupEndedWorktree', () => {
   const TICKET = 'abcdef1234567890abcdef1234567890';
   const SHORT = TICKET.slice(0, 12);
   const NAME = 'dsh-skill-' + SHORT;
+  const BRANCH = 'agent/' + NAME;
 
   function buildFixture(prefix) {
     const root = mkTmp(prefix);
@@ -336,11 +339,12 @@ describe('cleanupEndedWorktree', () => {
     const workRoot = path.join(root, 'work');
     fs.mkdirSync(workRoot);
     const dshDir = path.join(workRoot, NAME);
-    mustGit(root, ['-C', mirror, 'worktree', 'add', '-b', 'agent/' + NAME, dshDir, 'main']);
+    // -b 基于 main 建分支：此时 agent/<name> 与 main 同 tip，`branch -d` 视为已合并
+    mustGit(root, ['-C', mirror, 'worktree', 'add', '-b', BRANCH, dshDir, 'main']);
     return { root, mirror, mainWt, workRoot, dshDir };
   }
 
-  test('① ended 票目录存在且干净 → removed 含该目录，worktree 登记随之消失，分支保留', () => {
+  test('① 干净 + 分支已合并 → removed 含目录、worktree 登记消失、分支被删', () => {
     const { mirror, dshDir } = buildFixture('ws-clean-');
     const logs = [];
     const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
@@ -349,11 +353,11 @@ describe('cleanupEndedWorktree', () => {
     assert.equal(fs.existsSync(dshDir), false, 'worktree 目录应被 git 移除');
     const list = mustGit(mirror, ['worktree', 'list']);
     assert.ok(!list.includes(NAME), 'worktree 登记应已清除');
-    assert.ok(mustGit(mirror, ['branch', '--list', 'agent/' + NAME]).includes('agent/' + NAME), '不删分支');
+    assert.equal(mustGit(mirror, ['branch', '--list', BRANCH]), '', 'agent/<name> 分支应被删除');
     assert.ok(logs.some((m) => m.includes('removed')), 'log 应记 removed');
   });
 
-  test('② 目录有未跟踪文件 → skipped 含该目录、removed 空、目录与登记均在、不抛', () => {
+  test('② 目录有未跟踪文件（脏树，分支已合并）→ skipped 含目录、removed 空、目录/登记/分支均在、不抛', () => {
     const { mirror, dshDir } = buildFixture('ws-dirty-');
     fs.writeFileSync(path.join(dshDir, 'untracked.txt'), 'x\n');
     const logs = [];
@@ -362,6 +366,7 @@ describe('cleanupEndedWorktree', () => {
     assert.deepEqual(r.skipped, [dshDir]);
     assert.equal(fs.existsSync(dshDir), true, '脏树目录不得被删');
     assert.ok(mustGit(mirror, ['worktree', 'list']).includes(NAME), 'worktree 登记应仍在');
+    assert.ok(mustGit(mirror, ['branch', '--list', BRANCH]).includes(BRANCH), 'remove 失败时分支必须保留');
     assert.ok(logs.some((m) => m.includes('skip') && m.includes('dirty or locked')), 'log 应记 skip dirty or locked');
   });
 
@@ -378,5 +383,37 @@ describe('cleanupEndedWorktree', () => {
     // 非法 ticketId 失败关闭
     assert.deepEqual(cleanupEndedWorktree('', { workRoot }), { removed: [], skipped: [] });
     assert.deepEqual(cleanupEndedWorktree(null, { workRoot }), { removed: [], skipped: [] });
+  });
+
+  test('④ 干净但分支未合并（worktree 上有未合回主仓的 commit）→ skipped 含目录、目录与分支都在', () => {
+    const { mirror, dshDir } = buildFixture('ws-unmerged-');
+    // 在 worktree 上追加一个 commit，不合回 main → `branch -d` 拒（不带 -D）
+    mustGit(dshDir, ['config', 'user.name', 'Test']);
+    mustGit(dshDir, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(dshDir, 'b.txt'), 'b\n');
+    mustGit(dshDir, ['add', '.']);
+    mustGit(dshDir, ['commit', '-qm', 'unmerged work']);
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.equal(fs.existsSync(dshDir), true, '未合并分支对应目录不得被删');
+    assert.ok(mustGit(mirror, ['worktree', 'list']).includes(NAME), 'worktree 登记应仍在');
+    assert.ok(mustGit(mirror, ['branch', '--list', BRANCH]).includes(BRANCH), '未合并分支必须保留');
+    assert.ok(logs.some((m) => m.includes('skip') && m.includes('branch unmerged')), 'log 应记 skip branch unmerged');
+  });
+
+  test('⑤ 分支已合并但 worktree 被锁 → skipped、目录/分支都在、log 含 dirty or locked', () => {
+    const { mirror, dshDir } = buildFixture('ws-locked-');
+    mustGit(mirror, ['worktree', 'lock', dshDir]);
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.equal(fs.existsSync(dshDir), true, '被锁 worktree 目录不得被删');
+    assert.ok(mustGit(mirror, ['branch', '--list', BRANCH]).includes(BRANCH), 'remove 被拒时分支必须保留');
+    assert.ok(logs.some((m) => m.includes('skip') && m.includes('dirty or locked')), 'log 应含 dirty or locked');
+    // 收尾：解锁让 after() 的 rmSync 能清干净
+    mustGit(mirror, ['worktree', 'unlock', dshDir]);
   });
 });

@@ -2296,10 +2296,14 @@ export async function syncTicket(ticket, deps = {}) {
           if (taskW) await taskW.transition(rec.taskId, targetS, { request_id: nextTaskReqId('history:transition'), reason: `DSH history ended: ${ticket.ended.outcome || ticket.ended.by}` });
           else getTaskWriter().transition(rec.taskId, targetS, { env, actor: `org:${orgId}`, reason: sanitizeTaskReason(`DSH history ended: ${ticket.ended.outcome || ticket.ended.by}`) });
         }
+        // 防重进守卫：进入终态前记 prevStep，已是终态（history_done/cancelled/failed_done）则不再重跑 cleanup
+        const prevStep = rec.step;
         rec.step = isStop ? 'cancelled' : 'history_done';
         persistRec(st, cfg, ticket.id, rec, deps);
-        // 票结自动清 DSH worktree（0232 §一）：不 await、不阻断主流程；脏树由 cleanup 内部记 skip
-        try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
+          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+        }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: rec.step, mode: 'history', object_ref: product.objectRef };
       }
 
@@ -2315,8 +2319,14 @@ export async function syncTicket(ticket, deps = {}) {
           if (taskW) await taskW.transition(rec.taskId, 'cancelled', { request_id: nextTaskReqId('person-stop:cancelled'), reason: 'DSH ended.by=person (person stopped)' });
           else getTaskWriter().transition(rec.taskId, 'cancelled', { env, actor: `org:${orgId}`, reason: sanitizeTaskReason('DSH ended.by=person (person stopped)') });
         }
+        // 防重进守卫：进入终态前记 prevStep，已是终态则不再重跑 cleanup
+        const prevStep = rec.step;
         rec.step = 'cancelled';
         persistRec(st, cfg, ticket.id, rec, deps);
+        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
+          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+        }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'cancelled', object_ref: product.objectRef };
       }
 
@@ -2848,9 +2858,15 @@ export async function syncTicket(ticket, deps = {}) {
           if (taskW) await taskW.transition(rec.taskId, 'failed', { request_id: nextTaskReqId('failed:transition'), reason: 'DSH ended with failed/blocked report' });
           else getTaskWriter().transition(rec.taskId, 'failed', { env, actor: `org:${orgId}`, reason: sanitizeTaskReason('DSH ended with failed/blocked report') });
         }
+        // 防重进守卫：进入终态前记 prevStep，已是终态则不再重跑 cleanup
+        const prevStep = rec.step;
         rec.step = 'failed_done';
         await emitStationAlert('worker_failed', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'failed_done', reasonCode: 'TESTS_FAIL', detail: lastReport?.summary || 'worker 未给出摘要' }, 'worker-fail:' + ticket.id + ':' + String(reportFingerprint(ticket) || '').slice(0, 12), { env, st, rec, nowMs: nowFn() }, deps);
         persistRec(st, cfg, ticket.id, rec, deps);
+        // 票结自动清 DSH worktree（0232 §一）：同步 spawnSync，最坏阻塞 poll 一轮；票结清理频次低，可接受——真异步另立
+        if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
+          try { void Promise.resolve(cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) })).catch(() => {}); } catch { /* 清理尽力而为 */ }
+        }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'failed_done', object_ref: product.objectRef };
       }
 
