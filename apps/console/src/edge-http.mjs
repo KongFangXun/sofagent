@@ -31,6 +31,7 @@ import { recordSealEvent } from '../../channel-dsh/station/seal-event.mjs';
 import { sendCard, resolveFeishuReceive } from '../../channel-feishu/src/card.mjs';
 import { getApproval } from './queries.mjs';
 import { INSTANCE_ID_RE as INSTANCE_RE } from '../../bridge/src/instance-id.mjs';
+import { resolveS1aHome } from './s1a-homes.mjs';
 
 /** 与 apps/channel-dsh/station/subtask-spawner.mjs SPLIT_LIMITS 同值（服务端硬闸；station 脚本不改） */
 export const EDGE_SPLIT_LIMITS = Object.freeze({ maxBudget: 50, maxTtlMs: 1800000, maxSpecBytes: 8192 });
@@ -162,7 +163,7 @@ function readTaskOwner(s1aHome, taskId) {
 
 /**
  * 边界写口统一入口（server.mjs 在鉴权 / t3 scope 闸之后调用）。命中返回 true（已写回响应），否则 false。
- * ctx: { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, db, ontology, s1aHome }
+ * ctx: { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, db, ontology, s1aHome, s1aHomes }
  */
 export async function handleEdgeRoute(ctx) {
   const { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, db, ontology } = ctx;
@@ -192,7 +193,7 @@ export async function handleEdgeRoute(ctx) {
     //      （挂起由 bot 面 handoff 创建时 requester=bot owner org，读回用的是本任务归属 org 的令牌——真实部署即此形）。
     if (!row || !myDomains.has(row.domain_id)) return refuse('ANCHOR_NOT_FOUND', '人审单不存在');
     if (row.requester_org_id !== orgId) {
-      const s1aHome = String(ctx.s1aHome || process.env.SOFAGENT_S1A_HOME || process.env.S1A_HOME || '/var/lib/sofagent/s1a').trim();
+      const s1aHome = resolveS1aHome(row.domain_id, ctx);
       const own = readTaskOwner(s1aHome, row.task_id);
       if (!own.ok) return refuse('INTERNAL', '内部错误');
       if (!own.row || own.row.owner !== orgId) return refuse('ANCHOR_NOT_FOUND', '人审单不存在');
@@ -283,7 +284,7 @@ export async function handleEdgeRoute(ctx) {
     if (body.taskId !== `worker-${detail.ticket_id ?? ''}`) return refuse('INVALID_ARG', 'detail.ticket_id 缺失或与 taskId 不符');
     if (detail.task_id !== link.task_id) return refuse('INVALID_ARG', 'detail.task_id 缺失或与会话锚不符');
     // S-1：归属收窄到任务 owner org（task_link.task_id → s1a tasks.owner）；非 owner 与不存在同 404（不泄露）
-    const s1aHome = String(ctx.s1aHome || process.env.SOFAGENT_S1A_HOME || process.env.S1A_HOME || '/var/lib/sofagent/s1a').trim();
+    const s1aHome = resolveS1aHome(link.domain_id, ctx);
     const own = readTaskOwner(s1aHome, link.task_id);
     if (!own.ok) return refuse('INTERNAL', '内部错误');
     if (!own.row || own.row.owner !== orgId) return refuse('ANCHOR_NOT_FOUND', '会话锚不存在');

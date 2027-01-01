@@ -8,6 +8,7 @@
  * 错误码只用既有 ERR/ERROR-CODES 闭集（不新增键）；env SOFAGENT_S1A_HOME 优先、回落 S1A_HOME；不打印 token 与请求体。
  */
 import fs from 'node:fs'; import path from 'node:path'; import { createRequire } from 'node:module'; import { DatabaseSync } from 'node:sqlite';
+import { resolveS1aHome, candidateHomes } from './s1a-homes.mjs';
 const require = createRequire(import.meta.url); const S1A_WRITER_FALLBACK = '/opt/sofagent-s1a/src/task-writer.js'; let _tw = null;
 /** 懒加载 s1a task-writer（与 ledger-bridge.mjs:57 同款，路径读 env S1A_WRITER_PATH） */
 function getTaskWriter() { if (!_tw) _tw = require(process.env.S1A_WRITER_PATH || S1A_WRITER_FALLBACK); return _tw; }
@@ -76,25 +77,35 @@ function mapTaskError(err, verb) {
 }
 /**
  * task 写口/读口统一入口（server.mjs 在鉴权 / t3 scope 闸之后调用）。命中 task 路由返回 true（已写回响应），否则 false。
- * ctx: { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome }
+ * ctx: { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome, s1aHomes }
  */
 export async function handleTaskRoute(ctx) {
-  const { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome } = ctx;
+  const { req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome, s1aHomes } = ctx;
   const isRead = req.method === 'GET' && isTaskReadRoute(route);
   if (!isRead && (req.method !== 'POST' || !isTaskWriteRoute(route))) return false;
   const refuse = (code, message, extra) => { fail(res, code, message, extra); return true; };
   // 忙/锁冲突统一出口（S3 第 4 轮裁定）：503 + retryable:true；复用闭集码 STATE_CONFLICT（并发冲突语义），不回 500
   const busy = () => { json(res, 503, { ok: false, error: { code: 'STATE_CONFLICT', message: 'task 存储繁忙（并发写锁），请稍后重试', retryable: true } }); return true; };
-  const orgId = claims.org_id; const tenantId = resolveTenantId(orgId); const env = s1aEnv(s1aHome);
+  const orgId = claims.org_id; const tenantId = resolveTenantId(orgId);
+  // 按候选 home 搜任务：命中归属闸 → 用该 home 的 env；busy 立即 503；!ok → 500；全不中 → 404（与越权同形，不泄露）
+  const locateTask = (taskId) => {
+    for (const h of candidateHomes([...myDomains], { s1aHome, s1aHomes })) {
+      const tr = readTaskRow(h, taskId);
+      if (!tr.ok) return { busy: tr.busy === true, internal: true };
+      if (tr.row && ownsTask(tr.row, orgId, tenantId, myDomains)) return { env: s1aEnv(h), row: tr.row };
+    }
+    return { notFound: true };
+  };
   if (who.tokenKind !== 't3') return refuse('PERMISSION_DENIED', 'task 口只接受 t3 scoped token（scope task:write / task:read）');
   // ── GET /v1/task/:id：只读任务状态（scope task:read；owner/tenant/domain 不满足同回 404；忙 → 503 retryable:true）──
   if (isRead) {
     const readId = normalizeTaskId(GET_RE.exec(route)[1]); if (!readId) return refuse('INVALID_ARG', '任务 id 不合法');
-    const tr = readTaskRow(env.S1A_HOME, readId);
-    if (!tr.ok) return tr.busy ? busy() : refuse('INTERNAL', '内部错误');
-    if (!ownsTask(tr.row, orgId, tenantId, myDomains)) return refuse('NOT_FOUND', 'task 不存在');
+    const loc = locateTask(readId);
+    if (loc.busy) return busy();
+    if (loc.internal) return refuse('INTERNAL', '内部错误');
+    if (!loc.row) return refuse('NOT_FOUND', 'task 不存在');
     // C-4 裁剪返回：只给桥用到的键（getTask 读 status / tenant_id / result，id 作回显锚）；owner / domain 不回
-    json(res, 200, { ok: true, task: { id: tr.row.id, tenant_id: tr.row.tenant_id, status: tr.row.status, result: tr.row.result } });
+    json(res, 200, { ok: true, task: { id: loc.row.id, tenant_id: loc.row.tenant_id, status: loc.row.status, result: loc.row.result } });
     return true;
   }
   let body;
@@ -110,6 +121,8 @@ export async function handleTaskRoute(ctx) {
     if (!nonEmpty(body.domain)) return refuse('INVALID_ARG', 'domain 须为非空字符串'); if (!nonEmpty(body.trigger_id)) return refuse('INVALID_ARG', 'trigger_id 须为非空字符串');
     if (!nonEmpty(body.payload_digest)) return refuse('INVALID_ARG', 'payload_digest 须为非空字符串'); if (body.acceptance_when !== undefined && !nonEmpty(body.acceptance_when)) return refuse('INVALID_ARG', 'acceptance_when 须为非空字符串');
     if (!myDomains.has(body.domain)) return refuse('DOMAIN_MISMATCH', '该域不在你的授权范围');
+    // P3-1：落点 home 按工单归属域解析（已过 myDomains 闸）；未映射域回落缺省 home
+    const env = s1aEnv(resolveS1aHome(body.domain, { s1aHome, s1aHomes }));
     let r;
     try {
       r = await taskWrite(() => getTaskWriter().createTask({
@@ -132,9 +145,11 @@ export async function handleTaskRoute(ctx) {
     if (body.reason !== undefined && body.reason !== null && !nonEmpty(body.reason)) return refuse('INVALID_ARG', 'reason 须为非空字符串');
     if (typeof body.reason === 'string' && body.reason.length > MAX_REASON_CHARS) return refuse('INVALID_ARG', `reason 长度须 ≤${MAX_REASON_CHARS} 字符`);
     if (typeof body.reason === 'string' && /\u0000/.test(body.reason)) return refuse('INVALID_ARG', 'reason 含 NUL 字节（U+0000）');
-    const tr = readTaskRow(env.S1A_HOME, taskId);
-    if (!tr.ok) return tr.busy ? busy() : refuse('INTERNAL', '内部错误');
-    if (!ownsTask(tr.row, orgId, tenantId, myDomains)) return refuse('NOT_FOUND', 'task 不存在');
+    const loc = locateTask(taskId);
+    if (loc.busy) return busy();
+    if (loc.internal) return refuse('INTERNAL', '内部错误');
+    if (!loc.row) return refuse('NOT_FOUND', 'task 不存在');
+    const env = loc.env;
     let r;
     try {
       r = await taskWrite(() => getTaskWriter().transition(taskId, body.to, { env, actor, reason: body.reason ?? undefined }));
@@ -148,9 +163,11 @@ export async function handleTaskRoute(ctx) {
   const bad = badKeys(body, RESULT_KEYS) || badRequestId(); if (bad) return refuse('INVALID_ARG', bad);
   const result = body.result; const isObj = result !== null && typeof result === 'object' && !Array.isArray(result);
   if (!isObj && !(typeof result === 'string' && result.trim() !== '')) return refuse('INVALID_ARG', 'result 须为 JSON 对象或非空字符串');
-  const tr = readTaskRow(env.S1A_HOME, taskId);
-  if (!tr.ok) return tr.busy ? busy() : refuse('INTERNAL', '内部错误');
-  if (!ownsTask(tr.row, orgId, tenantId, myDomains)) return refuse('NOT_FOUND', 'task 不存在');
+  const loc = locateTask(taskId);
+  if (loc.busy) return busy();
+  if (loc.internal) return refuse('INTERNAL', '内部错误');
+  if (!loc.row) return refuse('NOT_FOUND', 'task 不存在');
+  const env = loc.env;
   // setResult 为覆写语义（s1a result 非状态列）：已终态任务亦允许覆写（桥 history 重跑依赖同态覆写），限制见回执声明
   let written;
   try {

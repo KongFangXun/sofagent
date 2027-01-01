@@ -278,7 +278,7 @@ function cspForHtml(html) {
  *   · feishu 为 null 时不挂飞书面（现有调用方零行为变化）；给真值即挂 POST /feishu/callback 与 POST /feishu/host-event。
  *     凭证只从环境变量读（单一来源），feishu 选项只决定「挂不挂」，不另存一份密钥。
  */
-export function createConsoleServer({ db, ontology, feishu = null, contextStore = null, s1aHome = null }) {
+export function createConsoleServer({ db, ontology, feishu = null, contextStore = null, s1aHome = null, s1aHomes = null }) {
   const html = fs.readFileSync(INDEX, 'utf8');
   const csp = cspForHtml(html);
   // RP28-P1：本体版本指纹在服务建立时按已装载 ontology 定死（不随磁盘后续变更漂移；回执只出 digest/alg/object_ids/updated_at，不出路径/令牌）
@@ -458,13 +458,13 @@ export function createConsoleServer({ db, ontology, feishu = null, contextStore 
         // RP27-P2 s1a 任务写口/读口：POST /v1/task、/v1/task/:id/transition、/v1/task/:id/result（t3+task:write）与
         // GET /v1/task/:id（t3+task:read）；owner/tenant/actor 由 task-http.mjs 按 token claims 解析；不做请求级缓存/重放
         if (await handleTaskRoute({
-          req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome,
+          req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, s1aHome, s1aHomes,
         })) return;
 
         // RP27-P3 边界写口：POST /v1/subtask、/v1/seal/event、/v1/approval/:id/notify（只收 t3；scope 见 t3RequiredScope；
         // 归属按 token claims + 对象/会话锚所在域；参数与伪造/越权校验在 edge-http.mjs）；RP27-P5 F-1 增只读 GET /v1/hold/:id
         if (await handleEdgeRoute({
-          req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, db, ontology, s1aHome,
+          req, res, route, who, claims, myDomains, readJson, json, fail, failJsonRead, db, ontology, s1aHome, s1aHomes,
         })) return;
 
         // RP28-P1 本体版本一致：GET /v1/ontology/meta（t3 + object:read，只读、全局不分域）
