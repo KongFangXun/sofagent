@@ -27,7 +27,7 @@ export const FOURTEEN_TABLES = [
  */
 export const EXPECTED_TABLE_COUNT = 14;
 
-/** 允许的扩展表（不计入底座十四表，但须在启动自检单独可见）：t3 撤销表 + 协同六表（collab-schema.mjs 懒建）+ 协同板三表（0008 迁移） */
+/** 允许的扩展表（不计入底座十四表，但须在启动自检单独可见）：t3 撤销表 + 协同六表（collab-schema.mjs 懒建）+ 协同板三表（0008 迁移）+ 边界写口幂等表（0009 迁移） */
 export const ALLOWED_EXTENSION_TABLES = Object.freeze([
   'token_revocation',
   'actor_agent',
@@ -39,6 +39,7 @@ export const ALLOWED_EXTENSION_TABLES = Object.freeze([
   'swarm_announce',
   'swarm_notes',
   'swarm_tasks',
+  'edge_idem',
 ]);
 if (FOURTEEN_TABLES.length !== EXPECTED_TABLE_COUNT) {
   console.error(

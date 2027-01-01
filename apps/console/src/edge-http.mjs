@@ -16,7 +16,7 @@
  *     ③ 待签是本人（否则 404）；已决 409 retryable:false；每 approval 60s 冷却（进程内 Map；RP-27 架构是单中心 Console——多个 DSH 执行节点连同一 Console，进程内冷却即全局共享；多 Console 副本不属本批，409 retryable:true；
  *     C-7 先占位 sendAt 再 await sendCard、失败回滚，并发同 approval 只发 1 张）；chat_id 省略 → 缺省发本人、显式 null/非 oc_ → 400（C-9 对齐 /v1/card）；
  *     收件人=本人 signer 的 feishu 映射或合法 oc_ 群（sendCard 内探群，p2p 403 CHAT_NOT_ALLOWED）；复用 sendCard；不签 t1、不调 /v1/card；
- *   · 无进程内重放/幂等缓存；错误码只用既有 ERR/ERROR-CODES 闭集（不新增键）；不打印 token 与请求体；seal 失败映射 500 INTERNAL。
+ *   · RP-30 P2 持久幂等：seal/event 与 approval notify 仅在请求显式给 `request_id` 时落 `edge_idem` 表按 (scope, request_id) 去重（重放回首次结果；失败删占位可重试；在飞占位未过期回 409 retryable:true）；无 `request_id` 不查表/不写表、不承诺幂等；错误码只用既有 ERR/ERROR-CODES 闭集（不新增键）；不打印 token 与请求体；seal 失败映射 500 INTERNAL。
  *   · RP27-P5 F-1 挂起单状态读口 GET /v1/hold/:id（只读、只收 t3、scope task:read——RP27-P6 G-1：只读任务/工单视图用 task:read，不再复用写向 handoff:write）；
  *     归属闸：挂起单域 ∈ myDomains，且调用方 org 是本单相关方（requester_org_id 或 s1a tasks.owner）；
  *     不存在/他域/非相关方同 404 ANCHOR_NOT_FOUND（不泄露存在性）；只回最小集 { hold_id, state }（不回 consume_token / 快照 / 卡号）；
@@ -49,6 +49,60 @@ const SELF_CLAIM_KEYS = Object.freeze([
 const SUBTASK_KEYS = new Set(['parent_collab_id', 'root_object_ref', 'domain_id', 'assignee_agent_id', 'spec', 'budget_limit', 'ttl_ms', 'request_id']);
 const SEAL_BODY_KEYS = new Set(['subject', 'verdict', 'detail', 'taskId', 'request_id']);
 const NOTIFY_KEYS = new Set(['chat_id', 'request_id']);
+
+/** RP-30 P2 中心侧持久幂等：scope 闭集；键 (scope, request_id)；无 request_id 不查表不写表 */
+const IDEM_SCOPE_SEAL = 'seal_event';
+const IDEM_SCOPE_NOTIFY = 'approval_notify';
+/** 在飞占位有效期：result_json 为空且距今 <120s 视为在飞；≥120s 视为过期占位，回收后按首调执行一次 */
+const IDEM_IN_FLIGHT_TTL_MS = 120_000;
+
+/** 缺表幂等建表（与 ensureCollabSchema 同风格；新库/未迁移库不 500） */
+function ensureEdgeIdem(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS edge_idem (
+    scope TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope, request_id)
+  )`);
+}
+
+/**
+ * 幂等占位获取：返回 { mode, row }
+ *  · first    本请求新占位（已插入），交首调路径执行副作用并回写 result_json
+ *  · saved    占位已带 result_json → 重放，回首次结果
+ *  · conflict 同 request_id 指纹不一致 → 409 retryable:false
+ *  · inflight 占位在飞（未过期）→ 409 retryable:true
+ *  · expired 占位过期（≥TTL）→ 已删除并重插占位，按首调路径执行一次
+ */
+function idemAcquire(db, scope, requestId, fingerprint) {
+  ensureEdgeIdem(db);
+  const inserted = db
+    .prepare('INSERT OR IGNORE INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run(scope, requestId, fingerprint, new Date().toISOString()).changes === 1;
+  if (inserted) return { mode: 'first', row: null };
+  const row = db.prepare('SELECT fingerprint, result_json, created_at FROM edge_idem WHERE scope = ? AND request_id = ?').get(scope, requestId);
+  if (!row) return { mode: 'first', row: null };
+  if (row.fingerprint !== fingerprint) return { mode: 'conflict', row };
+  if (row.result_json) return { mode: 'saved', row };
+  const age = Date.now() - Date.parse(row.created_at);
+  if (age < IDEM_IN_FLIGHT_TTL_MS) return { mode: 'inflight', row };
+  db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run(scope, requestId);
+  db.prepare('INSERT OR IGNORE INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run(scope, requestId, fingerprint, new Date().toISOString());
+  return { mode: 'first', row };
+}
+
+/** 首调失败（异常或既有 !ok 分支）：删除占位，失败不占幂等坑、可重试 */
+function idemReleaseFail(db, scope, requestId) {
+  db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run(scope, requestId);
+}
+
+/** 首调成功：回写首次结果（重放直接回此 result_json） */
+function idemCommit(db, scope, requestId, resultBody) {
+  db.prepare('UPDATE edge_idem SET result_json = ? WHERE scope = ? AND request_id = ?').run(JSON.stringify(resultBody), scope, requestId);
+}
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CHAT_RE = /^oc_[A-Za-z0-9_-]{1,125}$/;
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -149,8 +203,8 @@ export async function handleEdgeRoute(ctx) {
   }
   let body;
   try { body = await readJson(req); } catch (e) { failJsonRead(res, e); return true; }
-  // request_id 仅可选追踪字段（不承诺幂等/不缓存/不重放）：给了须非空字符串，否则 400；不做任何查表/重放
-  const badReqId = () => (body.request_id !== undefined && !nonEmpty(body.request_id) ? 'request_id 须为非空字符串（仅可选追踪字段）' : null);
+  // request_id 可选：给了须非空字符串，否则 400；显式给定时按持久幂等处理（edge_idem 表），省略则不查表/不写表、不承诺幂等
+  const badReqId = () => (body.request_id !== undefined && !nonEmpty(body.request_id) ? 'request_id 须为非空字符串（可选；显式给定时按持久幂等处理）' : null);
 
   // ── POST /v1/subtask：派生子单（scope collab:write；总开关 + 父协同单归属 + 硬闸）──
   if (isSub) {
@@ -233,12 +287,33 @@ export async function handleEdgeRoute(ctx) {
     const own = readTaskOwner(s1aHome, link.task_id);
     if (!own.ok) return refuse('INTERNAL', '内部错误');
     if (!own.row || own.row.owner !== orgId) return refuse('ANCHOR_NOT_FOUND', '会话锚不存在');
-    const sealed = await recordSealEvent({ subject: body.subject, verdict, taskId: body.taskId, detail });
-    if (!sealed.ok) {
-      console.error(`edge-http seal 写入失败: ${sealed.code}`);
-      return refuse('INTERNAL', sealed.code === 'SEAL_UNAVAILABLE' ? 'seal 链不可用（服务端未配置）' : 'seal 链写入失败');
+    // RP-30 P2 持久幂等（仅显式 request_id）：既有全部校验之后、副作用之前；指纹 = subject|verdict|taskId|detail
+    const sealReqId = nonEmpty(body.request_id) ? body.request_id : null;
+    let sealResult = null; let sealReplayed = false;
+    if (sealReqId) {
+      const fp = crypto.createHash('sha256').update(`${body.subject}|${verdict}|${body.taskId}|${JSON.stringify(detail)}`).digest('hex');
+      const acq = idemAcquire(db, IDEM_SCOPE_SEAL, sealReqId, fp);
+      if (acq.mode === 'conflict') return refuse('STATE_CONFLICT', 'request_id 复用：同一封链请求键对应不同内容（指纹不一致）', { retryable: false });
+      if (acq.mode === 'inflight') return refuse('STATE_CONFLICT', '同请求封链进行中（幂等占位未过期），稍后重试', { retryable: true });
+      if (acq.mode === 'saved') { sealResult = JSON.parse(acq.row.result_json); sealReplayed = true; }
     }
-    json(res, 200, { ok: true, seq: sealed.seq });
+    if (!sealResult) {
+      let sealed;
+      try {
+        sealed = await recordSealEvent({ subject: body.subject, verdict, taskId: body.taskId, detail });
+      } catch (e) {
+        if (sealReqId) idemReleaseFail(db, IDEM_SCOPE_SEAL, sealReqId);
+        throw e;
+      }
+      if (!sealed.ok) {
+        if (sealReqId) idemReleaseFail(db, IDEM_SCOPE_SEAL, sealReqId);
+        console.error(`edge-http seal 写入失败: ${sealed.code}`);
+        return refuse('INTERNAL', sealed.code === 'SEAL_UNAVAILABLE' ? 'seal 链不可用（服务端未配置）' : 'seal 链写入失败');
+      }
+      sealResult = { ok: true, seq: sealed.seq };
+      if (sealReqId) idemCommit(db, IDEM_SCOPE_SEAL, sealReqId, sealResult);
+    }
+    json(res, 200, sealReplayed ? { ...sealResult, replayed: true } : sealResult);
     return true;
   }
 
@@ -264,30 +339,47 @@ export async function handleEdgeRoute(ctx) {
   }
   // I-2 ④ 每 approval 60s 冷却（进程内 Map；单中心 Console 架构下多 DSH 节点共用同一 Console 进程即共享；多 Console 副本不属本批，handbook 已注明）；失败不占冷却
   // C-7 原子化：先占位（记 sendAt）再 await sendCard，失败回滚占位；并发同 approval 只有 1 个越过占位、只发 1 张
+  // RP-30 P2 持久幂等（仅显式 request_id）：幂等判定在冷却之前——重放越过冷却回同一 message_id；无 request_id 行为逐字不变（冷却 409 照旧）
+  const notifyReqId = nonEmpty(body.request_id) ? body.request_id : null;
+  let notifyResult = null; let notifyReplayed = false; let recv = null;
+  if (notifyReqId) {
+    recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, orgId);
+    if (!recv) { console.error(`identity 无 feishu 映射: ${orgId}`); return refuse('ANCHOR_NOT_FOUND', 'identity 无 feishu 映射'); }
+    const fp = crypto.createHash('sha256').update(`${id}|${recv.receive_id_type}:${recv.receive_id}|${orgId}`).digest('hex');
+    const acq = idemAcquire(db, IDEM_SCOPE_NOTIFY, notifyReqId, fp);
+    if (acq.mode === 'conflict') return refuse('STATE_CONFLICT', 'request_id 复用：同一通知请求键对应不同接收人/审批单（指纹不一致）', { retryable: false });
+    if (acq.mode === 'inflight') return refuse('STATE_CONFLICT', '同请求通知进行中（幂等占位未过期），稍后重试', { retryable: true });
+    if (acq.mode === 'saved') { notifyResult = JSON.parse(acq.row.result_json); notifyReplayed = true; }
+  }
   const nowMs = Date.now(); const prevCool = notifyCooldown.get(id);
-  if (prevCool !== undefined && nowMs - prevCool < NOTIFY_COOLDOWN_MS) {
+  if (!notifyReplayed && prevCool !== undefined && nowMs - prevCool < NOTIFY_COOLDOWN_MS) {
     json(res, 409, { ok: false, error: { code: 'STATE_CONFLICT', message: `审批卡通知冷却中（同一 approval ${NOTIFY_COOLDOWN_MS / 1000}s 至多一次）`, retryable: true } });
     return true;
   }
-  const recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, orgId);
+  if (!recv) recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, orgId);
   if (!recv) { console.error(`identity 无 feishu 映射: ${orgId}`); return refuse('ANCHOR_NOT_FOUND', 'identity 无 feishu 映射'); }
-  notifyCooldown.set(id, nowMs);
-  // F-3 回滚 CAS：仅当占位仍是本次写入的值才回滚——若占位已过 60s 被新请求重新占位（值不同），旧请求失败/异常不误删、不覆盖新占位
-  const rollbackCool = () => {
-    if (notifyCooldown.get(id) !== nowMs) return;
-    if (prevCool === undefined) notifyCooldown.delete(id); else notifyCooldown.set(id, prevCool);
-  };
-  let sent;
-  try {
-    sent = await sendCard({ db, ontology, approval: ap, receive_id: recv.receive_id, receive_id_type: recv.receive_id_type });
-  } catch (e) { rollbackCool(); throw e; }
-  if (!sent.ok) {
-    rollbackCool();
-    const code = sent.code === 'FEISHU_NOT_CONFIGURED' || sent.code === 'CHAT_NOT_ALLOWED' ? sent.code : 'INTERNAL';
-    if (code === 'INTERNAL') console.error(`edge-http notify 发卡失败: ${sent.code || ''}`);
-    return refuse(code, code === 'INTERNAL' ? '发卡失败' : (sent.message || code));
+  let sent = null;
+  if (!notifyResult) {
+    notifyCooldown.set(id, nowMs);
+    // F-3 回滚 CAS：仅当占位仍是本次写入的值才回滚——若占位已过 60s 被新请求重新占位（值不同），旧请求失败/异常不误删、不覆盖新占位
+    const rollbackCool = () => {
+      if (notifyCooldown.get(id) !== nowMs) return;
+      if (prevCool === undefined) notifyCooldown.delete(id); else notifyCooldown.set(id, prevCool);
+    };
+    try {
+      sent = await sendCard({ db, ontology, approval: ap, receive_id: recv.receive_id, receive_id_type: recv.receive_id_type });
+    } catch (e) { rollbackCool(); if (notifyReqId) idemReleaseFail(db, IDEM_SCOPE_NOTIFY, notifyReqId); throw e; }
+    if (!sent.ok) {
+      rollbackCool();
+      if (notifyReqId) idemReleaseFail(db, IDEM_SCOPE_NOTIFY, notifyReqId);
+      const code = sent.code === 'FEISHU_NOT_CONFIGURED' || sent.code === 'CHAT_NOT_ALLOWED' ? sent.code : 'INTERNAL';
+      if (code === 'INTERNAL') console.error(`edge-http notify 发卡失败: ${sent.code || ''}`);
+      return refuse(code, code === 'INTERNAL' ? '发卡失败' : (sent.message || code));
+    }
+    notifyResult = { ok: true, message_id: sent.message_id ?? null };
+    if (notifyReqId) idemCommit(db, IDEM_SCOPE_NOTIFY, notifyReqId, notifyResult);
   }
   if (notifyCooldown.size > 500) for (const [k, t] of notifyCooldown) if (nowMs - t >= NOTIFY_COOLDOWN_MS) notifyCooldown.delete(k);
-  json(res, 200, { ok: true, message_id: sent.message_id ?? null });
+  json(res, 200, notifyReplayed ? { ...notifyResult, replayed: true } : notifyResult);
   return true;
 }

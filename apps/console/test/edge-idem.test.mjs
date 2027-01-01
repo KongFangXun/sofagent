@@ -1,0 +1,213 @@
+// apps/console/test/edge-idem.test.mjs · RP-30 P2 边界写口持久幂等（seal_event / approval_notify，edge_idem 表）
+// 口径：仅显式 request_id 落表；首调占位成功才执行副作用，成功回写 result_json，重放回首次结果（replayed:true）；
+//       指纹不等 → 409 STATE_CONFLICT retryable:false；失败删占位可重试；无 request_id 不查表/不写表。
+import test from 'node:test'; import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import crypto from 'node:crypto'; import http from 'node:http';
+import { spawnSync } from 'node:child_process'; import { DatabaseSync } from 'node:sqlite'; import { fileURLToPath } from 'node:url';
+const HERE = path.dirname(fileURLToPath(import.meta.url)); const REPO = path.resolve(HERE, '../../..');
+process.env.SOFAGENT_TOKEN_SECRET = process.env.SOFAGENT_TOKEN_SECRET || crypto.randomBytes(32).toString('hex'); process.env.NODE_ENV = 'test'; process.env.STATION_COLLAB_ENABLED = '1';
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp30-edge-idem-')); const T0 = '2026-12-30T00:00:00Z';
+
+// seal 桩（不入仓）：JS 正文 seal-stub.cjs + POSIX sh 启动器；failflag 存在时回 {ok:false,code:'SEAL_NACK'}（模拟副作用失败）。
+const sealLog = path.join(tmp, 'seal.log'); const failFlag = path.join(tmp, 'seal.failflag');
+const sealStubJs = path.join(tmp, 'seal-stub.cjs');
+fs.writeFileSync(sealStubJs, `
+const fs=require('node:fs');
+const a=process.argv.slice(2);const ev=a[a.indexOf('--event')+1];
+if(fs.existsSync(${JSON.stringify(failFlag)})){process.stdout.write(JSON.stringify({ok:false,code:'SEAL_NACK'})+'\\n');process.exit(0);}
+fs.appendFileSync(${JSON.stringify(sealLog)},ev+'\\n');
+const n=fs.readFileSync(${JSON.stringify(sealLog)},'utf8').trim().split('\\n').length;
+process.stdout.write(JSON.stringify({ok:true,seq:n})+'\\n');
+`);
+const sealBin = path.join(tmp, 'seal-stub');
+fs.writeFileSync(sealBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(sealStubJs)} "$@"\n`, { mode: 0o755 });
+fs.chmodSync(sealBin, 0o755);
+process.env.SOFAGENT_SEAL_BIN = sealBin; process.env.SOFAGENT_SEAL_CWD = tmp; process.env.SOFAGENT_SEAL_EXPECT_DIR = path.join(tmp, 'expect');
+
+// s1a 只读 stub：tasks(id, owner) —— seal 归属按 s1a tasks.owner 判
+const s1aHome = path.join(tmp, 's1a'); fs.mkdirSync(s1aHome, { recursive: true });
+{ const s = new DatabaseSync(path.join(s1aHome, 's1a.db')); s.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, owner TEXT NOT NULL); INSERT INTO tasks VALUES ('TKP3-1','u1');"); s.close(); }
+
+// 本地 mock：飞书（FEISHU_BASE）+ 出域 Gate（/egress）；不触真实外网
+const msgCalls = []; let feishuSeq = 0;
+const feishuSrv = http.createServer((req, res) => {
+  let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
+    const send = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url.startsWith('/open-apis/auth/v3/tenant_access_token/internal')) return send({ code: 0, tenant_access_token: 't-mock-token' });
+    if (req.url.startsWith('/open-apis/im/v1/messages')) { msgCalls.push(JSON.parse(b)); feishuSeq += 1; return send({ code: 0, data: { message_id: 'om_mock_' + feishuSeq } }); }
+    if (req.url.startsWith('/open-apis/im/v1/chats/')) return send({ code: 0, data: { chat_mode: req.url.endsWith('/oc_okgroup') ? 'group' : 'p2p' } });
+    res.writeHead(404); res.end('{}');
+  });
+});
+const gateSrv = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ band: 'local', text: '', trace_id: 't-mock', seal: { recorded: false }, reasons: [] })); }); });
+await new Promise((r) => feishuSrv.listen(0, '127.0.0.1', r)); await new Promise((r) => gateSrv.listen(0, '127.0.0.1', r));
+Object.assign(process.env, { FEISHU_APP_ID: 'app-test', FEISHU_APP_SECRET: 'sec-test', FEISHU_BASE: `http://127.0.0.1:${feishuSrv.address().port}`, SOFAGENT_EGRESS_GATE_URL: `http://127.0.0.1:${gateSrv.address().port}` });
+
+const { openDb } = await import('../../bridge/src/lib.mjs'); const { loadOntology } = await import('../../bridge/src/ontology.mjs');
+const { issueScopedToken } = await import('../../bridge/src/identity.mjs'); const { createConsoleServer } = await import('../src/server.mjs');
+const { ensureCollabSchema } = await import('../../bridge/src/collab-schema.mjs');
+const dbFile = path.join(tmp, 'console.db'); const seeded = spawnSync(process.execPath, [path.join(REPO, 'apps/console/test/seed.mjs'), '--db', dbFile, '--upto', '2'], { cwd: REPO, env: process.env, encoding: 'utf8' }); assert.equal(seeded.status, 0, seeded.stderr);
+const db = openDb(dbFile); ensureCollabSchema(db);
+// seed 已落 domain d1 / org_node o1·u1 / role_grant u1 signer / identity manual u1；这里只补 feishu 映射与本测试专用会话锚
+db.exec(`INSERT INTO identity (im_source, im_userid, domain_id, org_id, created_at, retired_at) VALUES ('feishu','ou_u1','d1','u1','${T0}',NULL);
+  INSERT INTO session_link (dsh_session_id, domain_id, binding_id, cwd, profile, started_at, ended_at) VALUES ('worker-tk-p3','d1','bd1','/work/tk-p3','sofagent','${T0}',NULL);
+  INSERT INTO task_link (dsh_session_id, domain_id, task_id, linked_at) VALUES ('worker-tk-p3','d1','TKP3-1','${T0}');`);
+const addPending = (id) => { const n = Number(id.slice(3, 9)); db.prepare("INSERT INTO approval (approval_id, seq, domain_id, kind, target_kind, target_id, signer_org_id, requested_at, request_reason, outcome, decided_at, evidence_digest, version_before) VALUES (?,?,'d1','sign','task','01JTASK847219','u1',?,?,NULL,NULL,'sha256:z',?)").run(id, n, T0, '待签', 100 + n); };
+addPending('ap_000201_p3p3p3p3'); addPending('ap_000202_p3p3p3p3');
+const sealTok = issueScopedToken(db, { im_source: 'manual', im_userid: 'u1', scope: ['seal:write'] }).token;
+const notifyTok = issueScopedToken(db, { im_source: 'manual', im_userid: 'u1', scope: ['handoff:write'] }).token;
+const ontology = loadOntology(path.join(tmp, 'export.json')); const srv = createConsoleServer({ db, ontology, s1aHome }); let base = '';
+test.before(async () => { await new Promise((r) => srv.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${srv.address().port}`; });
+test.after(async () => { for (const s of [srv, feishuSrv, gateSrv]) { if (s.listening) { await new Promise((r) => s.close(r)); s.closeAllConnections?.(); } } try { db.close(); } catch { /* closed */ } fs.rmSync(tmp, { recursive: true, force: true }); });
+async function call(method, p, body, token) {
+  const headers = { 'content-type': 'application/json' }; if (token) headers.authorization = `Bearer ${token}`;
+  const r = await fetch(base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'manual' }); return { status: r.status, json: await r.json() };
+}
+const post = (p, body, token) => call('POST', p, body, token);
+const sealBody = (over = {}) => ({ subject: 'handoff_submitted', verdict: 'pass', taskId: 'worker-tk-p3', detail: { ticket_id: 'tk-p3', task_id: 'TKP3-1', approvalHash: 'a'.repeat(64) }, ...over });
+const sealCount = () => (fs.existsSync(sealLog) ? fs.readFileSync(sealLog, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+const idemRows = (scope) => db.prepare('SELECT request_id, fingerprint, result_json FROM edge_idem WHERE scope = ?').all(scope);
+const notifyPath = (id) => `/v1/approval/${id}/notify`;
+
+test('seal 同 request_id 幂等：首调 + 4 次重放回首次结果 replayed:true，链记录只增一条', async () => {
+  const rid = 'idem-seal-1';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.ok, true); assert.equal(typeof first.json.seq, 'number'); assert.ok(!('replayed' in first.json), '首调不带 replayed');
+  const seq1 = first.json.seq;
+  const afterFirst = sealCount();
+  for (let i = 0; i < 4; i += 1) {
+    const again = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    assert.equal(again.json.ok, true); assert.equal(again.json.seq, seq1); assert.equal(again.json.replayed, true);
+  }
+  assert.equal(sealCount(), afterFirst, '重放不重复落链');
+  const rows = idemRows('seal_event'); assert.equal(rows.length, 1); assert.equal(rows[0].request_id, rid);
+  assert.equal(JSON.parse(rows[0].result_json).seq, seq1);
+});
+
+test('seal 同 request_id 不同 detail → 409 STATE_CONFLICT retryable:false（指纹不等，不误合并）', async () => {
+  const rid = 'idem-seal-conflict';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const clash = await post('/v1/seal/event', sealBody({ request_id: rid, detail: { ticket_id: 'tk-p3', task_id: 'TKP3-1', approvalHash: 'b'.repeat(64) } }), sealTok);
+  assert.equal(clash.status, 409, JSON.stringify(clash.json));
+  assert.equal(clash.json.error.code, 'STATE_CONFLICT'); assert.equal(clash.json.error.retryable, false);
+  assert.match(clash.json.error.message, /request_id 复用/);
+  // 冲突不入新坑：表内仍只有首调那一行
+  const rows = idemRows('seal_event').filter((r) => r.request_id === rid); assert.equal(rows.length, 1);
+});
+
+test('seal 失败不占幂等坑：占位失败即删，去失败条件后同 request_id 仍可首调成功', async () => {
+  const rid = 'idem-seal-fail';
+  fs.writeFileSync(failFlag, '1');
+  const failed = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(failed.status, 500, JSON.stringify(failed.json));
+  assert.equal(failed.json.error.code, 'INTERNAL');
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 0, '失败占位已删');
+  fs.rmSync(failFlag, { force: true });
+  const recovered = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.json));
+  assert.equal(recovered.json.ok, true);
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1, '去失败条件后首调落坑');
+});
+
+test('notify 同 request_id 幂等：首调 + 4 次重放回首次结果 replayed:true，只发一张卡', async () => {
+  const rid = 'idem-notify-1';
+  const ap = 'ap_000201_p3p3p3p3';
+  const before = msgCalls.length;
+  const first = await post(notifyPath(ap), { request_id: rid }, notifyTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.ok, true); assert.match(first.json.message_id, /^om_mock_/); assert.ok(!('replayed' in first.json), '首调不带 replayed');
+  const msg1 = first.json.message_id;
+  assert.equal(msgCalls.length, before + 1, '首调发一张卡');
+  for (let i = 0; i < 4; i += 1) {
+    const again = await post(notifyPath(ap), { request_id: rid }, notifyTok);
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    assert.equal(again.json.ok, true); assert.equal(again.json.message_id, msg1); assert.equal(again.json.replayed, true);
+  }
+  assert.equal(msgCalls.length, before + 1, '重放不二次发卡');
+  const rows = idemRows('approval_notify'); assert.equal(rows.length, 1); assert.equal(rows[0].request_id, rid);
+  assert.equal(JSON.parse(rows[0].result_json).message_id, msg1);
+});
+
+test('notify 同 request_id 不同接收人 → 409 STATE_CONFLICT retryable:false（指纹不等）', async () => {
+  const rid = 'idem-notify-conflict';
+  const ap = 'ap_000202_p3p3p3p3';
+  const first = await post(notifyPath(ap), { request_id: rid }, notifyTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const clash = await post(notifyPath(ap), { request_id: rid, chat_id: 'oc_okgroup' }, notifyTok);
+  assert.equal(clash.status, 409, JSON.stringify(clash.json));
+  assert.equal(clash.json.error.code, 'STATE_CONFLICT'); assert.equal(clash.json.error.retryable, false);
+  assert.match(clash.json.error.message, /request_id 复用/);
+  assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('seal 并发 2 次同 request_id：只落 1 条链记录（另一路 200 replayed 或 in-flight 409 retryable:true 其一）', async () => {
+  const rid = 'idem-seal-conc';
+  const before = sealCount();
+  const [r1, r2] = await Promise.all([
+    post('/v1/seal/event', sealBody({ request_id: rid }), sealTok),
+    post('/v1/seal/event', sealBody({ request_id: rid }), sealTok),
+  ]);
+  const verdicts = [r1, r2].map((x) => (x.status === 200 ? 'replayed-or-first' : (x.status === 409 && x.json.error?.retryable === true ? 'inflight' : 'other')));
+  assert.ok(verdicts.every((v) => v !== 'other'), `两路均为 200 或 in-flight 409：${JSON.stringify([r1.json, r2.json])}`);
+  assert.equal(sealCount(), before + 1, '并发只落一条链');
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('notify 并发 2 次同 request_id：只发 1 张卡（另一路 200 replayed 或 in-flight 409 retryable:true 其一）', async () => {
+  const rid = 'idem-notify-conc';
+  addPending('ap_000205_p3p3p3p3');
+  const before = msgCalls.length;
+  const [r1, r2] = await Promise.all([
+    post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok),
+    post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok),
+  ]);
+  const verdicts = [r1, r2].map((x) => (x.status === 200 ? 'replayed-or-first' : (x.status === 409 && x.json.error?.retryable === true ? 'inflight' : 'other')));
+  assert.ok(verdicts.every((v) => v !== 'other'), `两路均为 200 或 in-flight 409：${JSON.stringify([r1.json, r2.json])}`);
+  assert.equal(msgCalls.length, before + 1, '并发只发一张卡');
+  assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('重启后仍幂等：重新 openDb + 重建 server，重放回原 seq / message_id，不再落链发卡', async () => {
+  const sealRid = 'idem-seal-restart';
+  const nRid = 'idem-notify-restart';
+  addPending('ap_000206_p3p3p3p3');
+  const s = await post('/v1/seal/event', sealBody({ request_id: sealRid }), sealTok);
+  assert.equal(s.status, 200, JSON.stringify(s.json));
+  const seqA = s.json.seq; const sealBefore = sealCount();
+  const n = await post(notifyPath('ap_000206_p3p3p3p3'), { request_id: nRid }, notifyTok);
+  assert.equal(n.status, 200, JSON.stringify(n.json));
+  const msgA = n.json.message_id; const msgBefore = msgCalls.length;
+
+  // 重新 openDb + 重建 server（模拟进程重启；edge_idem 行持久在库文件，不在进程内 Map）
+  const db2 = openDb(dbFile); const srv2 = createConsoleServer({ db: db2, ontology, s1aHome });
+  await new Promise((r) => srv2.listen(0, '127.0.0.1', r)); const at = `http://127.0.0.1:${srv2.address().port}`;
+  try {
+    const rSeal = await fetch(at + '/v1/seal/event', {
+      method: 'POST', headers: { authorization: `Bearer ${sealTok}`, 'content-type': 'application/json' },
+      body: JSON.stringify(sealBody({ request_id: sealRid })),
+    }).then((x) => x.json());
+    assert.equal(rSeal.seq, seqA); assert.equal(rSeal.replayed, true);
+    const rN = await fetch(at + notifyPath('ap_000206_p3p3p3p3'), {
+      method: 'POST', headers: { authorization: `Bearer ${notifyTok}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ request_id: nRid }),
+    }).then((x) => x.json());
+    assert.equal(rN.message_id, msgA); assert.equal(rN.replayed, true);
+  } finally { await new Promise((r) => srv2.close(r)); srv2.closeAllConnections?.(); db2.close(); }
+  assert.equal(sealCount(), sealBefore, '重启重放不二次落链');
+  assert.equal(msgCalls.length, msgBefore, '重启重放不二次发卡');
+});
+
+test('无 request_id：不查不写 edge_idem，行为照旧（落链/发卡独立于幂等表）', async () => {
+  const sealRowsBefore = idemRows('seal_event').length; const notifyRowsBefore = idemRows('approval_notify').length;
+  const plainSeal = await post('/v1/seal/event', sealBody(), sealTok);
+  assert.equal(plainSeal.status, 200, JSON.stringify(plainSeal.json));
+  assert.equal(idemRows('seal_event').length, sealRowsBefore, '无 request_id 不写 seal 幂等行');
+  // 另起一张未通知的审批单走无 request_id notify（避开首调审批的 60s 冷却 Map）
+  addPending('ap_000203_p3p3p3p3');
+  const plainNotify = await post(notifyPath('ap_000203_p3p3p3p3'), {}, notifyTok);
+  assert.equal(plainNotify.status, 200, JSON.stringify(plainNotify.json));
+  assert.equal(idemRows('approval_notify').length, notifyRowsBefore, '无 request_id 不写 notify 幂等行');
+});

@@ -26,8 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { migrate, migrationFiles } from '../migrate.mjs';
 import { doctor, FOURTEEN_TABLES, EXPECTED_TABLE_COUNT } from '../doctor.mjs';
 
-/** RP28-P2：0008 迁移建出的 3 张白名单扩展表（swarm_announce / swarm_notes / swarm_tasks），不计入底座十四表；fresh migrate 总表数 14 + 3 = 17 */
-const BOARD_EXTENSION_TABLES = 3;
+/** RP28-P2：0008 迁移建出的 3 张白名单扩展表（swarm_announce / swarm_notes / swarm_tasks）+ RP30-P2 0009 幂等表 edge_idem，共 4 张白名单扩展表，不计入底座十四表；fresh migrate 总表数 14 + 4 = 18 */
+const BOARD_EXTENSION_TABLES = 4;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V0_SQL = path.join(HERE, '..', 'fixtures', 'v0.sql');

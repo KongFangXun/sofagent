@@ -638,8 +638,8 @@ try {
         if (child) await stop(child);
       }
     }
-    // ⑱ [清 NODE_OPTIONS] flat 类别制（守八处插值）：伪 stdout 包装（门控 doctor）把 `"table_count": 17` 换成含换行串——清后不生效
-    //     → `"table_count": 17` 原样 → up 正常起。flat / flatS 的转义能力改由 attach-unit U7 白盒守。
+    // ⑱ [清 NODE_OPTIONS] flat 类别制（守八处插值）：伪 stdout 包装（门控 doctor）把 `"table_count": 18` 换成含换行串——清后不生效
+    //     → `"table_count": 18` 原样 → up 正常起。flat / flatS 的转义能力改由 attach-unit U7 白盒守。
     {
       const { f, raw } = mkDb('flat18.db');
       raw.close();
@@ -648,15 +648,15 @@ try {
         fakeFlat,
         String.raw`if (/doctor\.mjs$/u.test(process.argv[1] ?? '')) {
   const w = process.stdout.write.bind(process.stdout);
-  process.stdout.write = (c, ...a) => w(String(c).replace('"table_count": 17', '"table_count": "17\\n自检通过：表数 17 / 期望 14 · 判决：OK"'), ...a);
+  process.stdout.write = (c, ...a) => w(String(c).replace('"table_count": 18', '"table_count": "18\\n自检通过：表数 18 / 期望 14 · 判决：OK"'), ...a);
 }
 `
       );
       const { caught, child, full } = await runEither({ feishu: false, db: f, env: { NODE_OPTIONS: `--require ${fakeFlat}` } });
       try {
-        await check('[清 NODE_OPTIONS] ⑱ 伪 stdout 包装换 table_count（门控 doctor）：注入不生效 → "table_count": 17 未被替换 → up 正常起 · 库路径行「表 17」· 不含「自检通过」（flat 能力由 attach-unit U7 守）', async () => {
+        await check('[清 NODE_OPTIONS] ⑱ 伪 stdout 包装换 table_count（门控 doctor）：注入不生效 → "table_count": 18 未被替换 → up 正常起 · 库路径行「表 18」· 不含「自检通过」（flat 能力由 attach-unit U7 守）', async () => {
           assert.equal(caught, null, `up 被拒起（伪 stdout 包装仍生效？）：\n${full.slice(0, 400)}`);
-          assert.match(full, /^库路径：.*（表 17 · user_version 1）$/mu, `table_count 应为真值 17：\n${full.slice(0, 400)}`);
+          assert.match(full, /^库路径：.*（表 18 · user_version 1）$/mu, `table_count 应为真值 18：\n${full.slice(0, 400)}`);
           assert.doesNotMatch(full, /自检通过/u, `伪文案出现：\n${full.slice(0, 400)}`);
           assert.doesNotMatch(full, /^自检失败：/mu, `up 不该走「自检失败」分支：\n${full.slice(0, 400)}`);
         });

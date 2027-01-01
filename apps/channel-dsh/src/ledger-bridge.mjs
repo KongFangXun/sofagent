@@ -1821,7 +1821,8 @@ async function syncTicketInner(ticket, deps = {}) {
   const cfg = normalizeCfg(deps.cfg);
   const domainId = cfg.domainId;
   const sessionId = `worker-${ticket.id}`; // 会话锚固定为 worker-<ticket.id>
-  const idemKey = `dsh:${ticket.id}`;
+  // RP-30 P2（U-2）：幂等键带实例 / 域前缀，避免多实例共中心库撞键；遗留模式（instanceId 空串）逐字保持 `dsh:<ticketId>`
+  const idemKey = nonEmpty(cfg.instanceId) ? `dsh:${cfg.instanceId}:${domainId}:${ticket.id}` : `dsh:${ticket.id}`;
   // RP-30 P1：返回对象实例字段——instanceId 为空串时省略该键，保遗留输出形状逐字不变
   const instField = () => nonEmpty(cfg.instanceId) ? { instance: cfg.instanceId } : {};
   let corruptNotice = null;
@@ -1947,7 +1948,9 @@ async function syncTicketInner(ticket, deps = {}) {
   const recordSeal = async (p) => {
     // RP-30 P1：seal detail 带实例归属；instanceId 为空串时省略 instance 键，保遗留 detail 逐字一致
     const detail = nonEmpty(cfg.instanceId) ? { ...(p.detail || {}), instance: cfg.instanceId } : (p.detail || {});
-    const r = httpSeal ? await httpSeal.sealEvent({ subject: p.subject, verdict: p.verdict, taskId: p.taskId, detail }) : await recordSealEvent({ ...p, detail });
+    // RP-30 P2（U-2）：HTTP 路传确定性 request_id（同逻辑事件同键：idemKey + subject + detail 指纹前 16 位）；直连路 recordSealEvent 不收该参
+    const sealReqId = `seal:${idemKey}:${p.subject}:${crypto.createHash('sha256').update(JSON.stringify(detail)).digest('hex').slice(0, 16)}`;
+    const r = httpSeal ? await httpSeal.sealEvent({ subject: p.subject, verdict: p.verdict, taskId: p.taskId, detail, request_id: sealReqId }) : await recordSealEvent({ ...p, detail });
     if (!r || r.ok !== true) throw new Error(`seal 落链失败（${httpSeal ? (r?.error?.code || 'UNKNOWN') : (r?.code || 'UNKNOWN')}）`);
     return r;
   };
@@ -3101,7 +3104,10 @@ export async function notifyApproval(db, { approvalId, chatId = null, baseUrl = 
  */
 async function notifyApprovalHttp(client, { approvalId, chatId = null } = {}) {
   try {
-    const r = await client.notifyApproval(chatId ? { approval_id: approvalId, chat_id: chatId } : { approval_id: approvalId });
+    // RP-30 P2（U-2）：确定性 request_id（同审批单 + 同接收人同键；缺省发本人落 `self`）
+    const body = { approval_id: approvalId, request_id: `notify:${approvalId}:${chatId || 'self'}` };
+    if (chatId) body.chat_id = chatId;
+    const r = await client.notifyApproval(body);
     if (r && r.ok === true) return { ok: true, messageId: r.message_id ?? null };
     return { ok: false, code: r?.error?.code ?? null };
   } catch (e) {

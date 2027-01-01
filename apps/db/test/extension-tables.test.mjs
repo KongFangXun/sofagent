@@ -83,13 +83,13 @@ test('doctor 与 up 自检：白名单扩展表放行，含未知额外表拒启
   process.env.SOFAGENT_TOKEN_SECRET = crypto.randomBytes(32).toString('hex');
   const { tmp, dbFile } = makeMigratedDb();
   try {
-    // ① 干净底座：14 张核心表 + 0008 迁移建出的 3 张协同板白名单扩展表（共 17）
+    // ① 干净底座：14 张核心表 + 0008 三表 + 0009 幂等表白名单扩展表（共 18）
     const d0 = runDoctor(dbFile);
     assert.equal(d0.code, 0);
     assert.equal(d0.doc.ok, true);
     assert.equal(d0.doc.core_table_count, 14);
-    assert.equal(d0.doc.table_count, 17);
-    assert.deepEqual(d0.doc.allowed_extra_tables, ['swarm_announce', 'swarm_notes', 'swarm_tasks']);
+    assert.equal(d0.doc.table_count, 18);
+    assert.deepEqual(d0.doc.allowed_extra_tables, ['edge_idem', 'swarm_announce', 'swarm_notes', 'swarm_tasks']);
     assert.deepEqual(d0.doc.bad_extra_tables, []);
 
     // 按同形 DDL 建 token_revocation 表并写入撤销行（本分支与 identity.mjs 解耦）
@@ -106,16 +106,16 @@ test('doctor 与 up 自检：白名单扩展表放行，含未知额外表拒启
     const d1 = runDoctor(dbFile);
     assert.equal(d1.code, 0, JSON.stringify(d1.doc.bad_extra_tables));
     assert.equal(d1.doc.ok, true);
-    assert.equal(d1.doc.table_count, 18);
+    assert.equal(d1.doc.table_count, 19);
     assert.equal(d1.doc.core_table_count, 14);
-    assert.deepEqual(d1.doc.allowed_extra_tables, ['swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']);
+    assert.deepEqual(d1.doc.allowed_extra_tables, ['edge_idem', 'swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']);
     assert.deepEqual(d1.doc.bad_extra_tables, []);
     assert.deepEqual(d1.doc.extension_shape_bad, []);
 
     const human1 = runDoctorText(dbFile);
     assert.equal(human1.code, 0);
     const allowedLine = human1.stdout.split('\n').find((l) => l.startsWith('允许扩展表：'));
-    for (const t of ['swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']) {
+    for (const t of ['edge_idem', 'swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']) {
       assert.ok(allowedLine?.includes(t), `允许扩展表行缺 ${t}：\n${human1.stdout}`);
     }
     assert.equal(human1.stdout.includes('白名单外表：'), false, human1.stdout);
@@ -196,7 +196,7 @@ test('doctor 与 up 自检：token_revocation 列不齐（缺 revoked_at/reason 
     assert.equal(d.code, 1);
     assert.equal(d.doc.ok, false);
     assert.deepEqual(d.doc.bad_extra_tables, []);
-    assert.deepEqual(d.doc.allowed_extra_tables, ['swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']);
+    assert.deepEqual(d.doc.allowed_extra_tables, ['edge_idem', 'swarm_announce', 'swarm_notes', 'swarm_tasks', 'token_revocation']);
     assert.ok(Array.isArray(d.doc.extension_shape_bad) && d.doc.extension_shape_bad.length > 0);
     assert.deepEqual(d.doc.extension_shape_bad, ['token_revocation(缺 revoked_at/reason 列)']);
 
@@ -253,10 +253,10 @@ test('doctor swarm 三表形状：0008 正向后 extension_shape_bad=[]；swarm_
   }
 });
 
-test('白名单扩展表共 10 项：token_revocation 居首，协同六表 + 协同板三表在列', () => {
-  assert.equal(ALLOWED_EXTENSION_TABLES.length, 10);
+test('白名单扩展表共 11 项：token_revocation 居首，协同六表 + 协同板三表 + 边界幂等表在列', () => {
+  assert.equal(ALLOWED_EXTENSION_TABLES.length, 11);
   assert.equal(ALLOWED_EXTENSION_TABLES[0], 'token_revocation');
-  for (const t of ['actor_agent', 'delegation_grant', 'collab_order', 'subtask_order', 'collab_event', 'collab_gate_hold', 'swarm_announce', 'swarm_notes', 'swarm_tasks']) {
+  for (const t of ['actor_agent', 'delegation_grant', 'collab_order', 'subtask_order', 'collab_event', 'collab_gate_hold', 'swarm_announce', 'swarm_notes', 'swarm_tasks', 'edge_idem']) {
     assert.ok(ALLOWED_EXTENSION_TABLES.includes(t), `白名单缺 ${t}`);
   }
 });
