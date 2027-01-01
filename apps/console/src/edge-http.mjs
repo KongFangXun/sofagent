@@ -9,6 +9,7 @@
  *     budget ≤ 50 / ttl ≤ 1800000 / spec ≤ 8KB 服务端硬闸；spawn + collab_event（actor_org_id=claims.org_id）同事务落库 → 子单可经 /v1/collab/decide accept_sub/reject_sub；
  *   · POST /v1/seal/event（S-1）：服务端代写封链（复用 station/seal-event.mjs recordSealEvent → execFile SOFAGENT_SEAL_BIN record），
  *     复现封链契约 {surface:'delegate',action:'record',subject,verdict,detail:JSON字符串,taskId}；detail 必填，subject/verdict/detail 键闭集；
+ *     detail 键闭集含可选 instance（实例归属标识：缺省省略；出现须字符串且 ≤64 字符、字符集见 bridge/src/instance-id.mjs 单源，非法 400 INVALID_ARG）；
  *     归属双重：① taskId 须命中 task_link 且域 ∈ myDomains；② task_link.task_id → s1a tasks.owner 须等于 claims.org_id（非 owner 与不存在同 404）；
  *     上线前须核存量 tasks.owner 为 org 形状（历史 bot:<id> 形状 owner 会落 404，C-11 见 handbook 注）；
  *   · POST /v1/approval/:id/notify（I-2）：镜像 /v1/card 发卡前置门——① 域（缺/跨域 403 DOMAIN_MISMATCH）② 调用方该域现役 signer/admin（viewer 403）
@@ -29,6 +30,7 @@ import { ensureCollabSchema, collabEnabled } from '../../bridge/src/collab-schem
 import { recordSealEvent } from '../../channel-dsh/station/seal-event.mjs';
 import { sendCard, resolveFeishuReceive } from '../../channel-feishu/src/card.mjs';
 import { getApproval } from './queries.mjs';
+import { INSTANCE_ID_RE as INSTANCE_RE } from '../../bridge/src/instance-id.mjs';
 
 /** 与 apps/channel-dsh/station/subtask-spawner.mjs SPLIT_LIMITS 同值（服务端硬闸；station 脚本不改） */
 export const EDGE_SPLIT_LIMITS = Object.freeze({ maxBudget: 50, maxTtlMs: 1800000, maxSpecBytes: 8192 });
@@ -38,7 +40,8 @@ export const SEAL_VERDICTS = Object.freeze(['pass', 'fail', 'warn', 'blocked']);
 export const NOTIFY_COOLDOWN_MS = 60_000;
 const notifyCooldown = new Map();
 const COLLAB_TERMINAL = ['closed', 'rejected_final', 'expired', 'cancelled'];
-const SEAL_DETAIL_KEYS = Object.freeze(['ticket_id', 'task_id', 'to', 'suggestedCode', 'blockReason', 'approvalHash']);
+const SEAL_DETAIL_KEYS = Object.freeze(['ticket_id', 'task_id', 'to', 'suggestedCode', 'blockReason', 'approvalHash', 'instance']);
+/** detail.instance 实例归属标识（正则单源见 ../../bridge/src/instance-id.mjs，R1-07）：可选，缺省省略 */
 const SELF_CLAIM_KEYS = Object.freeze([
   'actor', 'owner', 'org_id', 'owner_org_id', 'tenant_id', 'tenantId', 'domain', 'domain_id', 'agent_id',
   'from_kind', 'from_ref', 'signer', 'signer_org_id', 'now', 'org', 'receive_id', 'receive_id_type', 'creator_org_id',
@@ -211,8 +214,12 @@ export async function handleEdgeRoute(ctx) {
     const detail = body.detail;
     if (!isPlainObj(detail)) return refuse('INVALID_ARG', 'detail 须为 JSON 对象');
     const extraKeys = Object.keys(detail).filter((k) => !SEAL_DETAIL_KEYS.includes(k));
-    if (extraKeys.length) return refuse('INVALID_ARG', `detail 只收 id / hash / 码（${SEAL_DETAIL_KEYS.join(' / ')}），拒绝键：${extraKeys.join(', ')}`);
+    if (extraKeys.length) return refuse('INVALID_ARG', `detail 只收 id / hash / 码 / 实例标识（${SEAL_DETAIL_KEYS.join(' / ')}），拒绝键：${extraKeys.join(', ')}`);
     for (const [k, v] of Object.entries(detail)) {
+      if (k === 'instance') {
+        if (typeof v !== 'string' || !INSTANCE_RE.test(v)) return refuse('INVALID_ARG', 'detail.instance 须为 ≤64 字符的实例标识（A-Za-z0-9 / . _ -）');
+        continue;
+      }
       if (typeof v !== 'string' || v.length > 200 || CTRL_RE.test(v)) return refuse('INVALID_ARG', `detail.${k} 须为 ≤200 字符的字符串（不含控制字符）`);
     }
     if (Buffer.byteLength(JSON.stringify(detail), 'utf8') > 1024) return refuse('INVALID_ARG', 'detail 过大');

@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { createObject, getObject, handoff, openDb as openMainDb } from '../../bridge/src/lib.mjs';
+import { INSTANCE_ID_RE, isValidInstanceId } from '../../bridge/src/instance-id.mjs';
 import { loadOntology } from '../../bridge/src/ontology.mjs';
 import { rolesOf, issueToken } from '../../bridge/src/identity.mjs';
 import { createGateHold } from '../../bridge/src/gate-hold.mjs';
@@ -71,6 +72,8 @@ export const DEFAULTS = {
   mainBot: process.env.STATION_BRIDGE_BOT || 'b.triage',
   pollMs: Number(process.env.STATION_BRIDGE_POLL_MS || 10000),
   statePath: process.env.STATION_BRIDGE_STATE || '/var/lib/sofagent/station-bridge/state.json',
+  // RP-30 P1 实例标识：env STATION_BRIDGE_INSTANCE，缺省 '' = 单实例遗留模式（行为逐字不变）
+  instanceId: process.env.STATION_BRIDGE_INSTANCE || '',
 };
 
 const TERMINAL_S1A = new Set(['done', 'failed', 'cancelled']);
@@ -78,6 +81,45 @@ const TERMINAL_S1A = new Set(['done', 'failed', 'cancelled']);
 const KNOWN_HOLD_STATES = new Set(['pending', 'approved', 'rejected', 'expired', 'consumed']);
 const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
 const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+// RP-30 P1：实例标识字符集闸（fail-closed：非法即抛，不拼路径）——正则单源见 ../../bridge/src/instance-id.mjs（R1-07）
+const DEFAULT_STATE_DIR = '/var/lib/sofagent/station-bridge';
+
+/** RP-30 P1 R1-05：域标记取值闸——只认非空白字符串（trim 后返回）；非字符串 / 空串 / 空白一律回落 null（调用方回落 cfg.domainId） */
+function validDomainMark(v) {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+/** RP-30 P1：工单归属域——显式域标记（ticket.domain / meta.domainId / mandate.basis.scope.domainId）最先合格者；无标记回落 null（调用方回落 cfg.domainId） */
+export function ticketDomain(ticket) {
+  const marks = [ticket?.domain, ticket?.meta?.domainId, ticket?.mandate?.basis?.scope?.domainId];
+  for (const m of marks) {
+    const v = validDomainMark(m);
+    if (v) return v;
+  }
+  return null;
+}
+
+/** RP-30 P1：归一化桥配置。instanceId 过字符集闸（非法即抛）；statePath 按实例隔离派生（显式 env / 显式 cfg 优先）。 */
+export function normalizeCfg(raw, envLike = process.env) {
+  const cfg = { ...DEFAULTS, ...(raw || {}) };
+  cfg.instanceId = nonEmpty(cfg.instanceId) ? String(cfg.instanceId) : String(envLike.STATION_BRIDGE_INSTANCE || '');
+  if (cfg.instanceId && !isValidInstanceId(cfg.instanceId)) {
+    throw new Error(`invalid instanceId "${cfg.instanceId}": must match /${INSTANCE_ID_RE.source}/`);
+  }
+  const envState = nonEmpty(envLike?.STATION_BRIDGE_STATE) ? envLike.STATION_BRIDGE_STATE : null;
+  // R1-02：显式 statePath 以 hasOwnProperty + 非空判定——显式传默认串也算显式给值（识别为显式，不被派生路径误覆盖）；缺省省略才派生。
+  const explicitCfgState = Object.prototype.hasOwnProperty.call(raw ?? {}, 'statePath') && nonEmpty(raw.statePath) ? raw.statePath : null;
+  if (envState) cfg.statePath = envState;
+  else if (explicitCfgState) cfg.statePath = explicitCfgState;
+  else if (cfg.instanceId) cfg.statePath = `${DEFAULT_STATE_DIR}/state.${cfg.instanceId}.json`;
+  else cfg.statePath = DEFAULTS.statePath;
+  // R1-03：分区实例模式下解析出的 statePath 恰为遗留共享默认游标路径 → fail-closed 抛错
+  // （不拼派生路径；消息含 shared legacy state path 与实例名）。该共享路径在实例模式下不可共用。
+  if (cfg.instanceId && cfg.statePath === DEFAULTS.statePath) {
+    throw new Error(`instance "${cfg.instanceId}": shared legacy state path "${DEFAULTS.statePath}" 不得在分区实例模式共用（须为该实例配置独立 statePath）`);
+  }
+  return cfg;
+}
 const GATE_REASON_CODES = new Set(['TESTS_FAIL', 'REVIEW_FAIL', 'DOC_DRIFT', 'SCOPE_OUT', 'WIRING_UNREG', 'ONTO_CONFLICT', 'NEED_PROOF', 'SIGNER_REJECTED']);
 const DROP_MODES = new Set(['off', 'auto', 'strict']);
 
@@ -1509,13 +1551,16 @@ export async function spawnFromSplitHttp(client, { rootObjectRef, domainId, spli
   return { spawned, dropped: truncated + budgetDropped, results };
 }
 
-function readState(file, hooks) {
+function readState(file, hooks, opts = {}) {
+  const instanceId = nonEmpty(opts.instanceId) ? String(opts.instanceId) : '';
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return { tickets: {} }; }
   let j = null;
   let bad = false;
   try { j = JSON.parse(raw); } catch { bad = true; }
   if (!bad && !(j && typeof j === 'object' && !Array.isArray(j) && j.tickets && typeof j.tickets === 'object' && !Array.isArray(j.tickets))) bad = true;
+  // RP-30 P1-3：实例归属校验——游标盖了别实例 instanceId 视为外来游标，按损坏路径备份重置，不把对方工单记作本实例在办（未盖戳的遗留游标容忍）
+  if (!bad && instanceId && nonEmpty(j.instanceId) && j.instanceId !== instanceId) bad = true;
   if (bad) {
     const backup = `${file}.corrupt-${Date.now()}`;
     let backedUp = false;
@@ -1736,6 +1781,8 @@ function recoverS1aByOwner(s1aHome, owner, idemKey, preferTenant) {
 
 function persistRec(st, cfg, ticketId, rec, deps) {
   if (!st.tickets || typeof st.tickets !== 'object' || Array.isArray(st.tickets)) st.tickets = {};
+  // RP-30 P1：游标按实例盖戳，供 readState 归属校验；instanceId 为空串（遗留模式）不写该键，保遗留逐字一致
+  if (nonEmpty(cfg.instanceId)) st.instanceId = cfg.instanceId;
   st.tickets[ticketId] = rec;
   if (!deps.state) writeState(cfg.statePath, st);
 }
@@ -1767,16 +1814,18 @@ function makeResultPayload(ticket, product, summary, extra = {}) {
  * 单张 ticket 幂等推进。deps 可注入覆盖（沙箱/测试用）：
  *   { mainDb?, ontology?, s1aHome?, state?, cfg?, s1aEnv?, skipCard?, consoleUrl? }
  */
-export async function syncTicket(ticket, deps = {}) {
+async function syncTicketInner(ticket, deps = {}) {
   if (!ticket || typeof ticket !== 'object' || !nonEmpty(ticket.id)) {
     return { ticket: ticket && typeof ticket === 'object' ? (ticket.id ?? null) : null, stage: 'rejected_invalid_ticket', code: 'INVALID_TICKET', reason: 'ticket.id 缺失或不是非空字符串' };
   }
-  const cfg = { ...DEFAULTS, ...(deps.cfg || {}) };
+  const cfg = normalizeCfg(deps.cfg);
   const domainId = cfg.domainId;
   const sessionId = `worker-${ticket.id}`; // 会话锚固定为 worker-<ticket.id>
   const idemKey = `dsh:${ticket.id}`;
+  // RP-30 P1：返回对象实例字段——instanceId 为空串时省略该键，保遗留输出形状逐字不变
+  const instField = () => nonEmpty(cfg.instanceId) ? { instance: cfg.instanceId } : {};
   let corruptNotice = null;
-  const st = deps.state || readState(cfg.statePath, { onCorrupt: (info) => { corruptNotice = info; } });
+  const st = deps.state || readState(cfg.statePath, { onCorrupt: (info) => { corruptNotice = info; if (typeof deps.onCorrupt === 'function') { try { deps.onCorrupt(info); } catch { /* 钩子异常不影响恢复 */ } } } }, { instanceId: cfg.instanceId });
   if (!st.tickets || typeof st.tickets !== 'object' || Array.isArray(st.tickets)) st.tickets = {};
   const rec = st.tickets[ticket.id] || {};
   const priorBaseHeadSha = nonEmpty(rec.baseHeadSha) ? rec.baseHeadSha.trim() : null;
@@ -1896,7 +1945,9 @@ export async function syncTicket(ticket, deps = {}) {
   // 无 request_id → client 单发不重试（attempts=1，避免重复上链）。
   const httpSeal = httpOn && typeof http?.sealEvent === 'function' ? http : null;
   const recordSeal = async (p) => {
-    const r = httpSeal ? await httpSeal.sealEvent({ subject: p.subject, verdict: p.verdict, taskId: p.taskId, detail: p.detail }) : await recordSealEvent(p);
+    // RP-30 P1：seal detail 带实例归属；instanceId 为空串时省略 instance 键，保遗留 detail 逐字一致
+    const detail = nonEmpty(cfg.instanceId) ? { ...(p.detail || {}), instance: cfg.instanceId } : (p.detail || {});
+    const r = httpSeal ? await httpSeal.sealEvent({ subject: p.subject, verdict: p.verdict, taskId: p.taskId, detail }) : await recordSealEvent({ ...p, detail });
     if (!r || r.ok !== true) throw new Error(`seal 落链失败（${httpSeal ? (r?.error?.code || 'UNKNOWN') : (r?.code || 'UNKNOWN')}）`);
     return r;
   };
@@ -2934,7 +2985,7 @@ export async function syncTicket(ticket, deps = {}) {
       }
 
       persistRec(st, cfg, ticket.id, rec, deps);
-      return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: rec.step === 'chat_reply_done' ? 'chat_reply_superseded_held' : (rec.step || (rec.dispatched ? 'dispatched' : 'created')), object_ref: product.objectRef, main_state: liveCurState, ...(gateInfo ? { gate: gateInfo } : {}), card_notified: cardNotified?.ok ?? undefined };
+      return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, ...instField(), stage: rec.step === 'chat_reply_done' ? 'chat_reply_superseded_held' : (rec.step || (rec.dispatched ? 'dispatched' : 'created')), object_ref: product.objectRef, main_state: liveCurState, ...(gateInfo ? { gate: gateInfo } : {}), card_notified: cardNotified?.ok ?? undefined };
     } catch (err) {
       // 写侧确定性失败冷却（绝不改 rec.step，只写独立 hold 字段；其余异常一律原样重抛，由 syncAll / pollRound 既有 catch 收敛）：
       // ① 仅 makeHttpTaskWriter 标记 taskMissing===true（上游 r.error.message 精确为「task 不存在」）的已派发任务 404；
@@ -2988,6 +3039,20 @@ export async function syncTicket(ticket, deps = {}) {
   } finally {
     if (closeMain && mainDb) mainDb.close();
   }
+}
+
+/**
+ * RP-30 P1 R1-04：syncTicket 统一出口包装。
+ * 分区模式（instanceId 非空）下，全部分支（含身份未映射 / 无授权 / 早退 / 错误等）返回对象统一带 `instance`；
+ * 遗留模式（instanceId 空串）逐字不加该键，保遗留输出形状不变。内部闭包返回（httpRead 等）不经本出口，不受影响。
+ */
+export async function syncTicket(ticket, deps = {}) {
+  const cfg = normalizeCfg(deps && deps.cfg);
+  const res = await syncTicketInner(ticket, deps);
+  if (nonEmpty(cfg.instanceId) && res && typeof res === 'object' && !Array.isArray(res) && res.instance === undefined) {
+    res.instance = cfg.instanceId;
+  }
+  return res;
 }
 
 /**
@@ -3045,9 +3110,10 @@ async function notifyApprovalHttp(client, { approvalId, chatId = null } = {}) {
 }
 
 export async function syncAll(cfg = DEFAULTS, opts = {}) {
+  const cfgN = normalizeCfg(cfg);
   const limit = opts.limit ?? null;
   const deps = opts.deps || {};
-  const db = new DatabaseSync(cfg.dshDb, { readOnly: true });
+  const db = new DatabaseSync(cfgN.dshDb, { readOnly: true });
   let rows;
   try {
     rows = db.prepare('SELECT value FROM ticket ORDER BY rowid').all();
@@ -3062,8 +3128,16 @@ export async function syncAll(cfg = DEFAULTS, opts = {}) {
       out.push({ ticket: null, stage: 'error', code: 'INVALID_TICKET_JSON', reason: String(e?.message || e).slice(0, 200) });
       continue;
     }
+    // RP-30 P1（U-1 按域分区）：分区模式下非本域工单不接走、不落账、不发卡；遗留模式（instanceId 空）不过滤，行为逐字不变
+    if (nonEmpty(cfgN.instanceId)) {
+      const td = ticketDomain(t);
+      if (td !== null && td !== cfgN.domainId) {
+        out.push({ ticket: t && typeof t === 'object' ? (t.id ?? null) : null, stage: 'skipped', code: 'DOMAIN_NOT_MINE', ...(nonEmpty(cfgN.instanceId) ? { instance: cfgN.instanceId } : {}) });
+        continue;
+      }
+    }
     try {
-      out.push(await syncTicket(t, { cfg, ...deps }));
+      out.push(await syncTicket(t, { cfg: cfgN, ...deps }));
     } catch (e) {
       out.push({ ticket: t && typeof t === 'object' ? (t.id ?? null) : null, stage: 'error', code: e?.code || 'SYNC_TICKET_ERROR', reason: String(e?.message || e).slice(0, 200) });
     }

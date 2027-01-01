@@ -263,3 +263,28 @@ test('I-3 可验收：POST /v1/subtask 建的子单经 /v1/collab/decide start�
   const row = (id) => { const r = db.prepare('SELECT state, parent_collab_id, result_artifacts_json FROM subtask_order WHERE subtask_id = ?').get(id); return [r.state, r.parent_collab_id, JSON.parse(r.result_artifacts_json)[0].uri]; };
   assert.deepEqual(row(s1.json.subtask_id), ['accepted', 'c_p1', 'src/a.mjs']); assert.deepEqual(row(s2.json.subtask_id), ['rejected', 'c_p1', 'src/a.mjs']);
 });
+
+test('seal detail.instance（RP-30 P1）：可选实例标识合法值放行；缺省逐字不变；非法值 400 INVALID_ARG', async () => {
+  // F1-1：合法 instance（合 /^[A-Za-z0-9._-]{1,64}$/）→ 200，封链 detail 落 instance
+  const ok = await post('/v1/seal/event', sealBody({ detail: { ...sealBody().detail, instance: 'inst-a' } }), sealTok);
+  assert.equal(ok.status, 200, tokOf(ok));
+  assert.equal(ok.json.ok, true);
+  const evOk = sealEvents().at(-1);
+  assert.equal(JSON.parse(evOk.detail).instance, 'inst-a');
+
+  // F1-2：不带 instance → 行为逐字不变；落链 detail 不含 instance 键
+  const noInst = await post('/v1/seal/event', sealBody(), sealTok);
+  assert.equal(noInst.status, 200, tokOf(noInst));
+  const evNo = sealEvents().at(-1);
+  assert.ok(!('instance' in JSON.parse(evNo.detail)), '无 instance 时 detail 不带该键');
+
+  // F1-3：非法 instance → 400 INVALID_ARG（路径穿越 / 65 字符 / 空格 / 非字符串）
+  for (const bad of ['../x', 'a'.repeat(65), 'bad space']) {
+    const r = await post('/v1/seal/event', sealBody({ detail: { ...sealBody().detail, instance: bad } }), sealTok);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(r.json.error.code, 'INVALID_ARG');
+  }
+  const nonStr = await post('/v1/seal/event', sealBody({ detail: { ...sealBody().detail, instance: 123 } }), sealTok);
+  assert.equal(nonStr.status, 400, tokOf(nonStr));
+  assert.equal(nonStr.json.error.code, 'INVALID_ARG');
+});
