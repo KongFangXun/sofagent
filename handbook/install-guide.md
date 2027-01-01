@@ -13,8 +13,7 @@
 | DSH 宿主 | **可选**。只影响第 ④ 段；不接 DSH 时四账、Console、MCP 壳、CLI 与飞书审批卡独立可跑 | — |
 | 飞书应用 | **可选**。只影响第 ⑤ 段；需要 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | — |
 
-六仓远端为空仓时 `scripts/setup-family.mjs` 仍建目录但无 commit，并打「远端空仓」提示；本地已有克隆照常用，不受影响；发版 push 后在各仓 `git pull` 即全。<!-- 发版 push
-后更新此句 -->
+六仓已在 GitHub 公开（`sofagent-s1m` 为私有仓，其余五仓公开），`scripts/setup-family.mjs` 可直接拉齐；拉取后各仓 `git pull` 即跟到最新。
 
 六仓须**平铺在同一父目录**（`FAMILY.md §1` 布局纪律：不嵌套，跨仓相对路径依赖此结构）：
 

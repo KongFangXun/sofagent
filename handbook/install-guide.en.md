@@ -14,9 +14,8 @@ Chinese counterpart: [install-guide.md](install-guide.md) (sections ①–⑦ co
 | DSH host | **Optional**. Affects section ④ only; without DSH the ledgers, Console, MCP shell, CLI and Feishu approval cards run on their own | — |
 | Feishu app | **Optional**. Affects section ⑤ only; needs `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | — |
 
-When a remote is still an empty repository, `scripts/setup-family.mjs` creates the directory with no commit and
-prints an `empty remote` notice; an existing local clone keeps working either way; after the release push,
-`git pull` in each repo brings the full content.
+All six repos are on GitHub (`sofagent-s1m` private, the other five public); `scripts/setup-family.mjs` pulls them
+in one go, and `git pull` in each repo brings the latest afterwards.
 
 The six repositories must sit **flat in one parent directory** (`FAMILY.md §1` layout rule: no nesting; cross-repo
 relative paths depend on this shape):
