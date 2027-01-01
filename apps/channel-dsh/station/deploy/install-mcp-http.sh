@@ -16,7 +16,8 @@ set -euo pipefail
 
 UNIT_PATH=/etc/systemd/system/sofagent-mcp-http.service
 BACKUP_DIR=/var/backups/station
-TS="$(date +%Y%m%dT%H%M%SZ -u)"
+# 加 pid：同秒连跑不覆盖前一份备份
+TS="$(date +%Y%m%dT%H%M%S)_$$"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "ERROR: must run as root" >&2

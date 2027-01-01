@@ -2,7 +2,7 @@
 
 部署层归属改判：`station-sync.sh` 操作的是 `/opt/sofagent` 自己、跑的是 sofagent 自己的测试、重启的是 sofagent 自己的 unit，故随产品入仓。容器仓 `TOOLS/sync/` 只留手册，不再放脚本本体。
 
-## 五件用途
+## 六件用途
 
 | 文件 | 用途 |
 |---|---|
@@ -13,7 +13,9 @@
 | `install-mcp-http.sh` | 幂等安装 MCP HTTP 网关 unit，`WorkingDirectory`/`ExecStart` 指主仓 `apps/mcp/`；写前备份旧 unit，不自动 restart |
 | `station-bootstrap.sh` | 新机/灾备重建：一次装好 sync unit + drop-in + timer + daemon-reload + enable；幂等 |
 
-## 自举切换（E2，DF1 已落生产）
+## 自举切换（E2，DF1）
+
+**状态：未切换。** 代码已入 `009aa5e`，待合 main → timer 下发 → 执行下方切换顺序。
 
 **目标**：`/opt/station/` 下的静态副本不再是生产入口，timer 直接调仓内脚本；脚本改动随 `git pull` 下发，不再走 scp。
 
@@ -40,11 +42,13 @@ Environment="STATION_SYNC_RESTART=sofagent-console station-ledger-bridge dsh-fei
 5. `systemctl daemon-reload`
 6. 手动跑一轮 `systemctl start station-sync.service`，核 `journalctl -u station-sync.service -n 20`：`gate:` 行必须是 `/opt/sofagent/...` 路径、`gate rc=0`、`already at <sha>` 或 `APPLIED`。**日志里不再出现 `/opt/station/` 才算切成功。**
 
-一键等价：`bash /opt/sofagent/apps/channel-dsh/station/deploy/station-bootstrap.sh`（新机直接跑这个；已有机跑也不会重复写，幂等）。
+一键（含存档，覆盖第 1–5 步）：`bash /opt/sofagent/apps/channel-dsh/station/deploy/station-bootstrap.sh`（新机直接跑这个；已有机跑也不会重复写，幂等；写前自动把旧 unit 存档到 `/var/backups/station/station-sync.service.pre-bootstrap.<ts>`）。第 6 步验证仍需人工执行。
 
-**回滚**：把 drop-in `STATION_SYNC_GATE` 改回 `/opt/station/sync-gate.sh`，`/etc/systemd/system/station-sync.service` 的 `ExecStart` 改回 `/opt/station/station-sync.sh apply`（或直接用 `/var/backups/station/station-sync.service.pre-df1` 覆盖回去），`daemon-reload`。`/opt/station/` 下旧脚本**暂留**作兜底，DF2 稳定后删。
+**回滚**：把 drop-in `STATION_SYNC_GATE` 改回 `/opt/station/sync-gate.sh`，`/etc/systemd/system/station-sync.service` 的 `ExecStart` 改回 `/opt/station/station-sync.sh apply`（或直接用 `/var/backups/station/station-sync.service.pre-df1` 覆盖回去——此文件切换时由 lead 手动存档，当前不存在），`daemon-reload`。`/opt/station/` 下旧脚本**暂留**作兜底，DF2 稳定后删。
 
 ## MCP 网关切主仓（DF1）
+
+**状态：未切换。** 生产 unit 仍指 `/opt/sofagent-mcp-gateway/`，代码在 `009aa5e`，待合 main 下发后执行下方步骤。
 
 **为什么**：`/opt/sofagent-mcp-gateway/` 是 2026-12-31 手工拷贝，非 git。与主仓 `apps/mcp/` 对比：`server.mjs` 少 4 个协同工具（`agent_search` / `collab_list` / `collab_offer` / `collab_decide`，主仓版 import `./collab-tools.mjs`），`ports.mjs` 缺 `gate_route` 透传和 `artifacts_json` 列。切到主仓后随 station-sync ff 自动跟进，消除分叉。
 
@@ -73,7 +77,7 @@ curl -s -X POST http://127.0.0.1:13094/mcp \
 
 ## 当前状态（必读）
 
-- **自举切换已做（DF1）**：生产 unit `ExecStart` 与 `STATION_SYNC_GATE` 已指仓内路径，本目录文件改动随 `git pull` 下发。
+- **自举切换未做（DF1 代码已入 `009aa5e`，待合 main）**：生产 unit `ExecStart` 仍指 `/opt/station/station-sync.sh apply`，drop-in `STATION_SYNC_GATE` 仍指 `/opt/station/sync-gate.sh`，`/opt/sofagent` HEAD=`c8c8b01` 时 `deploy/` 只有 5 件（无 `install-mcp-http.sh` / `station-bootstrap.sh`）。切换步骤见上节，执行后更新本节。
 - `station-sync.service` 是 `/etc/systemd/system/` 的**源**，但 systemd 不读仓内文件——改 `ExecStart` 后要重新 `cp` + `daemon-reload`。
 - `/opt/station/station-sync.sh`、`sync-gate.sh` 暂留作回滚兜底，DF2 稳定后删。
 
@@ -86,6 +90,6 @@ curl -s -X POST http://127.0.0.1:13094/mcp \
 | 件 | 来源 | sha256 前 16 位（入仓时） |
 |---|---|---|
 | `station-sync.sh` | 容器仓 `TOOLS/sync/station-sync.sh`，仅文件头加一行来源注释 | `2ac9c71a84d5ecd3`（源件） |
-| `station-sync.service` | 容器仓 `TOOLS/sync/`，字节一致 | `ee882fe547f3cf43` |
+| `station-sync.service` | 容器仓 `TOOLS/sync/`，入仓时字节一致 `ee882fe547f3cf43`；DF1（`009aa5e`）改 `ExecStart` 指仓内路径，已非字节一致 | — |
 | `station-sync.timer` | 容器仓 `TOOLS/sync/`，字节一致 | `46b7f2b8138dcc10` |
 | `sync-gate.sh` | 生产 `/opt/station/sync-gate.sh` 静态副本，仅 `cd` 改为 `STATION_SYNC_REPO` 变量 | `e8086bec2418ab0b`（源件） |
