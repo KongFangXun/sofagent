@@ -257,12 +257,37 @@ test('buildAlertText_字段过滤与脱敏与长度_无换行注入', () => {
     reasonCode: 'TESTS_FAIL', checks: [{ name: 'unit#1', rc: 2, ok: false, tail: '/root/secret 203.0.113.70' }],
     detail: 'ghp_' + 'abcd1234'.repeat(4), suppressedOverflow: 3,
   });
-  assert.ok(t.includes('硬门禁止损'));
+  // 卡 C-B1：标题行并入工单号（前 12 位）与仓；工单号里的换行注入整段洗掉（不出现「伪造：行」）
+  assert.ok(t.includes('门禁未过'));
+  assert.ok(t.startsWith('【门禁未过】tk-123456789 · sofagent'), t.split('\n')[0]);
   assert.ok(!t.includes('/root/') && !t.includes('203.0.113.70'));
   assert.ok(t.includes('另有 3 条限流告警已合并'));
   assert.ok(!t.includes('伪造：行\n') || !t.split('\n').some((l) => l === '伪造：行'));
+  // 机器字段行已删：不再出现「建议原因码」「阶段」「目标仓」「工单：」独立行
+  assert.ok(!t.includes('建议原因码') && !t.includes('阶段：') && !t.includes('工单：') && !t.includes('目标仓：'), t);
   assert.ok(Array.from(t).length <= 1400);
   assert.ok(buildAlertText({ kind: 'unknown_kind' }).startsWith('【Station 异常通知】'));
+});
+
+test('buildAlertText_卡 C-B1 人话化：无「未代签」尾巴 · gate_blocked 带门禁未过与需人到 PR · http_task_404 带无需处理', () => {
+  // ① 固定尾巴整行删除（所有 kind 一律不出现）
+  for (const kind of ['gate_blocked', 'worker_failed', 'pr_publish_failed', 'identity_unmapped', 'state_corrupt', 'daemon_error', 'http_task_404', 'http_no_grant', 'chat_reply_superseded', 'unknown_kind']) {
+    const text = buildAlertText({ kind, ticketId: 'tk-x', repo: 'r' });
+    assert.ok(!text.includes('未代签'), `${kind} 不得带「未代签」尾巴：${text}`);
+    assert.ok(!text.includes('未自动退回'), `${kind} 不得带「未自动退回」：${text}`);
+  }
+  // ② gate_blocked：标题「门禁未过」+ 一句可执行动作「需人到 PR」
+  const gate = buildAlertText({ kind: 'gate_blocked', ticketId: 'tk-gate', repo: 'sofagent', detail: 'tests failed' });
+  assert.ok(gate.includes('门禁未过'), gate);
+  assert.ok(gate.includes('需人到 PR'), gate);
+  assert.ok(gate.includes('失败检查并修复后重推'), gate);
+  // ③ http_task_404：标题「桥读不到任务」+「无需处理」
+  const nf = buildAlertText({ kind: 'http_task_404', ticketId: 'tk-nf', repo: 'sofagent', detail: '桥调任务接口返回不存在' });
+  assert.ok(nf.includes('桥读不到任务'), nf);
+  assert.ok(nf.includes('无需处理'), nf);
+  // chat_reply_superseded 无 hint：只有标题行（无详情时），不凭空多出「需…」动作行
+  const chat = buildAlertText({ kind: 'chat_reply_superseded', ticketId: 'tk-c', repo: 'r' });
+  assert.equal(chat, '【闲聊回复被取代】tk-c · r');
 });
 
 test('releaseComplianceScan_干净与全部14禁用样本extra与版本与密钥_精确报出且不泄露', () => {

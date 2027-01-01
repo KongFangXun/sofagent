@@ -272,31 +272,48 @@ export function shouldEmitAlert(alertState, key, nowMs, opts = {}) {
   return { send: true, suppressedOverflow: overflow };
 }
 
+// 告警标题：三档风格、人读得懂、不带机器后缀（「未送审」「被拦截」等由 hint 说清要做什么）
 const ALERT_TITLES = {
-  gate_blocked: '硬门禁止损（未送审）',
+  gate_blocked: '门禁未过',
   worker_failed: 'Worker 执行失败',
-  pr_publish_failed: 'PR 发布失败（未送审）',
-  pr_publish_blocked: 'PR 发布被合规/边界拦截',
-  identity_unmapped: '票身份未映射被拦截',
-  state_corrupt: '桥游标损坏已自愈恢复',
+  pr_publish_failed: 'PR 发布失败',
+  pr_publish_blocked: 'PR 发布被拦',
+  identity_unmapped: '票身份未映射',
+  state_corrupt: '桥游标已自愈',
   daemon_error: '桥轮询异常',
+  http_task_404: '桥读不到任务',
+  http_no_grant: '桥无授权',
+  chat_reply_superseded: '闲聊回复被取代',
+};
+// 按 kind 的一句可执行动作（替代原固定尾巴「bot 未代签…」；只在该 kind 有时出现，没 hint 的 kind 不出现该行）
+const ALERT_HINTS = {
+  gate_blocked: '需人到 PR 看失败检查并修复后重推。',
+  worker_failed: '需人到工单目录看 worker 日志。',
+  pr_publish_failed: '需人到 PR 处理。',
+  pr_publish_blocked: '需人到 PR 处理。',
+  identity_unmapped: '需管理员在 identity 表登记该 IM 用户。',
+  state_corrupt: '桥已自动恢复，无需处理；若反复出现查 /var/lib/sofagent/station-bridge/state.json。',
+  daemon_error: '桥下一轮自动重试；连续出现需看 journalctl -u station-ledger-bridge。',
+  http_task_404: '桥已冷却 30 分钟后自动重试，无需处理。',
+  http_no_grant: '需管理员给该 bot 授权。',
 };
 const cleanTokenField = (v, dflt) => {
   const s = String(v ?? '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64);
   return s || dflt;
 };
 
-/** 构造固定结构中文告警文案（≤1400 码点，不含密钥原文与绝对路径） */
+/**
+ * 构造固定结构中文告警文案（≤1400 码点，不含密钥原文与绝对路径）。
+ * 第一行 `【标题】工单号(前 12 位) · 仓`，其后：失败检查（只 name rc=）· 详情（320 字截断）· 该 kind 的可执行动作。
+ * 无固定尾巴、无「建议原因码」「阶段」机器行。
+ */
 export function buildAlertText(info = {}) {
   const kind = typeof info.kind === 'string' ? info.kind : '';
   const title = ALERT_TITLES[kind] || 'Station 异常通知';
+  const ticketShort = cleanTokenField(info.ticketId, 'unknown').slice(0, 12);
   const lines = [
-    `【${title}】`,
-    `工单：${cleanTokenField(info.ticketId, 'unknown').slice(0, 16)}`,
-    `目标仓：${cleanTokenField(info.repo, 'unknown')}`,
-    `阶段：${cleanTokenField(info.stage, 'unknown')}`,
+    `【${title}】${ticketShort} · ${cleanTokenField(info.repo, 'unknown')}`,
   ];
-  if (info.reasonCode) lines.push(`建议原因码：${cleanTokenField(info.reasonCode, '')}`);
   const checks = Array.isArray(info.checks) ? info.checks.filter((c) => c && c.ok === false).slice(0, 4) : [];
   if (checks.length) {
     lines.push('失败检查：' + checks.map((c) => {
@@ -313,7 +330,8 @@ export function buildAlertText(info = {}) {
   if (detailParts.length) lines.push('详情：' + detailParts.join(' ｜ '));
   const ov = Number.isInteger(info.suppressedOverflow) && info.suppressedOverflow > 0 ? info.suppressedOverflow : 0;
   if (ov > 0) lines.push(`另有 ${ov} 条限流告警已合并`);
-  lines.push('提示：bot 未代签、未自动退回，请到飞书会话或 PR 处理。');
+  // hint 是仓内常量、不含外部输入，不脱敏直接拼（外发前 sendFeishuTextAlert 还会整体过一遍 guardOutboundText）
+  if (ALERT_HINTS[kind]) lines.push(ALERT_HINTS[kind]);
   return [...lines.join('\n')].slice(0, 1400).join('');
 }
 

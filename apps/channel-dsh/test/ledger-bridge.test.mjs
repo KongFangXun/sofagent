@@ -1705,7 +1705,7 @@ test('syncTicket_门禁止损与身份拦截与游标损坏告警_飞书去重_E
     assert.equal(egCallsA, 1);
     const bodyA = JSON.parse(fsA.calls.find((c) => c.url === FEISHU_MSG_URL).init.body);
     const textA = JSON.parse(bodyA.content).text;
-    assert.ok(textA.includes('硬门禁止损') && !textA.includes(tok));
+    assert.ok(textA.includes('门禁未过') && !textA.includes(tok)); // 卡 C-B1：gate_blocked 标题「硬门禁止损（未送审）」→「门禁未过」
     for (let i = 0; i < 4; i++) await e.run(tA, envA, { gateOpts, feishuFetch: fsA.fn, egressFn: async (inp) => ({ ok: true, band: 'strip', text: inp.payload }) });
     assert.equal(fsA.calls.filter((c) => c.url === FEISHU_MSG_URL).length, 1, '同报告指纹去重后连续 4 次同步不再发消息');
 
@@ -1755,7 +1755,7 @@ test('syncTicket_门禁止损与身份拦截与游标损坏告警_飞书去重_E
     fs.writeFileSync(stFile, '{corrupt json');
     let corruptAlerts = 0;
     const rCor = await e.run(mkFailT('tk-corrupt-after'), freshAlertEnv(), {
-      gateOpts, sendFeishuTextAlert: async (text) => { if (String(text).includes('桥游标损坏')) corruptAlerts++; return { ok: true, code: 'OK' }; },
+      gateOpts, sendFeishuTextAlert: async (text) => { if (String(text).includes('桥游标已自愈')) corruptAlerts++; return { ok: true, code: 'OK' }; }, // 卡 C-B1：state_corrupt 标题「桥游标损坏已自愈恢复」→「桥游标已自愈」
     });
     assert.ok(rCor.stage, '游标损坏恢复后正常推进不抛错');
     assert.equal(corruptAlerts, 1, '游标备份成功且第一次 persistRec 后发 1 条损坏自愈告警');

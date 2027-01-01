@@ -352,6 +352,58 @@ test('5. 写口 r.error 精确「task 不存在」（setResult / transitionTask�
   assert.equal(cid.recOnDisk('tk-w404t').httpHoldKind, 'task_not_found');
 });
 
+// ── 5c（卡 C-B2/B3）. http_task_404 告警：emit 前读 task_link——有行按「中心库有、s1a 表无」改 detail；无行用「桥调任务接口返回不存在」；按票一次性（到期不再 emit）
+test('5c. http_task_404 告警 detail 按 task_link 有无分流 · readTaskLink 抛错按无行 · rec.httpTaskAlerted 已置则到期再失败 0 新告警', async () => {
+  // (a) task_link 有行 → detail「任务在中心库但不在 s1a 表（DSH 工单非 board 任务），桥已冷却，无需处理」；kind 仍 http_task_404（标题「桥读不到任务」+ hint「无需处理」）
+  const ca = mkCase('w404-linked', { preState: { 'tk-w404-la': submittedPre('tk-w404-la') }, alertChat: true });
+  const ma = mkHttpMock({
+    setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
+    readTaskLink: async () => ({ task_id: 'T-1', dsh_session_id: 'worker-tk-w404-la' }),
+  });
+  const ra = await ca.run(mkTicket('tk-w404-la'), ma);
+  assert.equal(ra.stage, 'http_task_404');
+  assert.equal(ca.alerts.length, 1, '首次 404 发 1 条告警');
+  assert.ok(ca.alerts[0].includes('【桥读不到任务】'), ca.alerts[0]);
+  assert.ok(ca.alerts[0].includes('任务在中心库但不在 s1a 表'), ca.alerts[0]);
+  assert.ok(ca.alerts[0].includes('桥已冷却，无需处理'), ca.alerts[0]);
+  assert.ok(ma.calls.includes('readTaskLink'), 'emit 前须读 task_link');
+  assert.equal(ca.recOnDisk('tk-w404-la').httpTaskAlerted, true);
+
+  // (b) task_link 无行（null）→ detail「桥调任务接口返回不存在」
+  const cb = mkCase('w404-nolink', { preState: { 'tk-w404-nl': submittedPre('tk-w404-nl') }, alertChat: true });
+  const mb = mkHttpMock({
+    setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
+    readTaskLink: async () => null,
+  });
+  await cb.run(mkTicket('tk-w404-nl'), mb);
+  assert.equal(cb.alerts.length, 1);
+  assert.ok(cb.alerts[0].includes('桥调任务接口返回不存在'), cb.alerts[0]);
+  assert.ok(!cb.alerts[0].includes('任务在中心库'), cb.alerts[0]);
+
+  // (c) readTaskLink 抛错（403/网络）→ 按无行处理，不影响冷却落盘与告警
+  const cc = mkCase('w404-linkerr', { preState: { 'tk-w404-le': submittedPre('tk-w404-le') }, alertChat: true });
+  const mc = mkHttpMock({
+    setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
+    readTaskLink: async () => { throw httpErr({ status: 403, code: 'PERMISSION_DENIED' }); },
+  });
+  const rc = await cc.run(mkTicket('tk-w404-le'), mc);
+  assert.equal(rc.stage, 'http_task_404');
+  assert.equal(cc.recOnDisk('tk-w404-le').httpHoldKind, 'task_not_found');
+  assert.ok(cc.alerts[0].includes('桥调任务接口返回不存在'), cc.alerts[0]);
+
+  // (d) 按票一次性：httpTaskAlerted 已 true（持久游标里带来的）→ 首轮即不再 emit，冷却照常续期
+  const cd = mkCase('w404-once', { preState: { 'tk-w404-once': { ...submittedPre('tk-w404-once'), httpTaskAlerted: true } }, alertChat: true });
+  const md = mkHttpMock({
+    setResult: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'task 不存在', retryable: false } }),
+  });
+  const rd = await cd.run(mkTicket('tk-w404-once'), md);
+  assert.equal(rd.stage, 'http_task_404');
+  assert.equal(cd.alerts.length, 0, '已告警过的票不再 emit');
+  assert.ok(!md.calls.includes('readTaskLink'), '不再 emit 时也不读 task_link（少一次 HTTP）');
+  assert.equal(cd.recOnDisk('tk-w404-once').httpHoldUntil, cd.getNow() + DEFAULT_HOLD_MS, '冷却仍照常续期');
+  assert.equal(cd.recOnDisk('tk-w404-once').step, 'submitted');
+});
+
 // ── 5b（返修替换）：读侧 NOT_FOUND 一律不进 task_not_found 冷却
 test('5b（新）. 读口 getObject / getObjectView 返回或抛 NOT_FOUND（经 httpReadFail）→ 不进任务 404 冷却，原 rejected_no_grant 且不写 httpHoldUntil', async () => {
   const ca = mkCase('read-obj-nf', { preState: { 'tk-rnf-a': submittedPre('tk-rnf-a') } });

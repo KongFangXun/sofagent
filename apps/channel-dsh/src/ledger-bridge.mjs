@@ -2918,10 +2918,24 @@ export async function syncTicket(ticket, deps = {}) {
     } catch (err) {
       // 写侧确定性失败冷却（绝不改 rec.step，只写独立 hold 字段；其余异常一律原样重抛，由 syncAll / pollRound 既有 catch 收敛）：
       // ① 仅 makeHttpTaskWriter 标记 taskMissing===true（上游 r.error.message 精确为「task 不存在」）的已派发任务 404；
+      //    告警按票**一次性**（rec.httpTaskAlerted===true 即不再 emit）：卡 B 给的 30 分钟冷却到期后同一票再失败，
+      //    shouldEmitAlert 的 cooldown 也到期 → 此前会重复告警。冷却仍照常续期（hold 逻辑不动）。
       if (httpOn && httpHoldMs > 0 && err?.code === 'NOT_FOUND' && err?.taskMissing === true && rec.dispatched && rec.taskId) {
-        if (!rec.httpTaskAlerted) {
+        if (rec.httpTaskAlerted === true) {
+          // 已告警过：只续冷却，不再 emit（下同，不 return 以保持 rec/persist 口径一致）
+        } else {
+          // emit 前先查 task_link：有行 = 任务在中心库、只是不在 s1a 表（DSH 工单非 board 任务），桥调 /v1/task/:id 天然 404。
+          // 读不到（403/网络/无行）按原逻辑告警。kind 保持 http_task_404（不新开 kind 以免影响 daemon /_held$/ 等过滤）。
+          let taskLinkRow = null;
+          if (typeof http?.readTaskLink === 'function' && sessionId) {
+            try { taskLinkRow = await http.readTaskLink(sessionId); } catch { taskLinkRow = null; }
+          }
+          const linked = Boolean(taskLinkRow && typeof taskLinkRow === 'object' && taskLinkRow.task_id);
+          const detail = linked
+            ? '任务在中心库但不在 s1a 表（DSH 工单非 board 任务），桥已冷却，无需处理'
+            : '桥调任务接口返回不存在';
           try {
-            await emitStationAlert('http_task_404', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'http_task_404', reasonCode: 'NOT_FOUND', detail: '中心库无此任务或当前令牌不可见（task 不存在）' }, 'http-task-404:' + ticket.id, { env, st, rec, nowMs: nowFn() }, deps);
+            await emitStationAlert('http_task_404', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'http_task_404', reasonCode: 'NOT_FOUND', detail }, 'http-task-404:' + ticket.id, { env, st, rec, nowMs: nowFn() }, deps);
           } catch { /* 告警失败不影响冷却落盘 */ }
           rec.httpTaskAlerted = true;
         }
