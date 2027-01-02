@@ -116,6 +116,13 @@ cmd_apply() {
   state_write ff "{\"from\":\"$before\",\"to\":\"$after\"}"
   if run_gate; then
     rc=0; restart_services || rc=$?
+    # 六仓裸镜像预热（PR 模式 prepare 依赖）：随 sync 周期刷新 /srv/sofa-mirrors 对象，
+    # 防 main 推进后 prepare 全量 HTTPS fetch 超时。失败只记日志不阻断 sync（prepare 有 5 次重试兜底）。
+    # Warm six bare mirrors after sync so prepare never does a cold full fetch (see mirror-warm.sh).
+    if [ -x "${STATION_MIRROR_WARM:-/opt/sofagent/apps/channel-dsh/station/deploy/mirror-warm.sh}" ]; then
+      "${STATION_MIRROR_WARM:-/opt/sofagent/apps/channel-dsh/station/deploy/mirror-warm.sh}" apply >>"$LOG" 2>&1 \
+        || log "mirror-warm: partial/failed (see $LOG), sync continues"
+    fi
     state_write applied "{\"head\":\"$after\",\"prev\":\"$before\",\"restart_rc\":$rc}"
     log "APPLIED $after (prev $before)"
     exit $rc
