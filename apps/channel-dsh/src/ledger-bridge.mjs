@@ -1277,24 +1277,29 @@ export function resolveIdentity(db, actor, domainId) {
     return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'actor.source / actor.id 缺失' };
   }
   const row = db
-    .prepare('SELECT org_id, domain_id, retired_at FROM identity WHERE im_source = ? AND im_userid = ?')
-    .get(actor.source, actor.id);
+    .prepare('SELECT org_id, domain_id, retired_at FROM identity WHERE im_source = ? AND im_userid = ? AND domain_id = ?')
+    .get(actor.source, actor.id, domainId);
   if (row) {
     if (row.retired_at) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'identity 已退役' };
-    if (row.domain_id !== domainId) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'identity 不在本域' };
     if (isOrgRetired(db, row.org_id)) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: '所属组织已退役' };
     return { ok: true, org_id: row.org_id };
   }
+  // 本域无行：不分域存在即跨域存在（fail-closed，不回落 manual；同现口径拒因）
+  const cross = db.prepare('SELECT 1 AS x FROM identity WHERE im_source = ? AND im_userid = ?').get(actor.source, actor.id);
+  if (cross) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'identity 不在本域' };
   if (actor.source === 'wechat' || actor.source === 'agent-http') {
     const prefix = actor.source === 'wechat' ? WECHAT_MANUAL_PREFIX : AGENT_HTTP_MANUAL_PREFIX;
     const mrow = db
-      .prepare("SELECT org_id, domain_id, retired_at FROM identity WHERE im_source = 'manual' AND im_userid = ?")
-      .get(`${prefix}${actor.id}`);
-    if (!mrow) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: `${actor.source} actor 未登记 manual 映射` };
-    if (mrow.retired_at) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'manual identity 已退役' };
-    if (mrow.domain_id !== domainId) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'manual identity 不在本域' };
-    if (isOrgRetired(db, mrow.org_id)) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: '所属组织已退役' };
-    return { ok: true, org_id: mrow.org_id, via: actor.source === 'wechat' ? 'manual_wechat' : 'manual_agent_http' };
+      .prepare("SELECT org_id, domain_id, retired_at FROM identity WHERE im_source = 'manual' AND im_userid = ? AND domain_id = ?")
+      .get(`${prefix}${actor.id}`, domainId);
+    if (mrow) {
+      if (mrow.retired_at) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'manual identity 已退役' };
+      if (isOrgRetired(db, mrow.org_id)) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: '所属组织已退役' };
+      return { ok: true, org_id: mrow.org_id, via: actor.source === 'wechat' ? 'manual_wechat' : 'manual_agent_http' };
+    }
+    const mcross = db.prepare("SELECT 1 AS x FROM identity WHERE im_source = 'manual' AND im_userid = ?").get(`${prefix}${actor.id}`);
+    if (mcross) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'manual identity 不在本域' };
+    return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: `${actor.source} actor 未登记 manual 映射` };
   }
   return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: `${actor.source} actor 未映射 identity` };
 }
@@ -1422,7 +1427,7 @@ export async function resolveIdentityHttp(client, actor, domainId) {
     const node = await client.readOrgNode(orgId);
     return Boolean(node && node.retired_at);
   };
-  const row = await client.readIdentity({ source: actor.source, userid: actor.id });
+  const row = await client.readIdentity({ source: actor.source, userid: actor.id, domain: domainId });
   if (row && row.external_domain) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: row.retired ? 'identity 已退役' : 'identity 不在本域' };
   if (row) {
     if (row.retired_at) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: 'identity 已退役' };
@@ -1432,7 +1437,7 @@ export async function resolveIdentityHttp(client, actor, domainId) {
   }
   if (actor.source === 'wechat' || actor.source === 'agent-http') {
     const prefix = actor.source === 'wechat' ? WECHAT_MANUAL_PREFIX : AGENT_HTTP_MANUAL_PREFIX;
-    const mrow = await client.readIdentity({ source: 'manual', userid: `${prefix}${actor.id}` });
+    const mrow = await client.readIdentity({ source: 'manual', userid: `${prefix}${actor.id}`, domain: domainId });
     // 跨域精确行（基线口径）：不回落、不换 reason 为「未登记」
     if (mrow && mrow.external_domain) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: mrow.retired ? 'manual identity 已退役' : 'manual identity 不在本域' };
     if (!mrow) return { ok: false, code: 'IDENTITY_NOT_MAPPED', reason: `${actor.source} actor 未登记 manual 映射` };

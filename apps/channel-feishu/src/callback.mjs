@@ -176,13 +176,12 @@ function send(res, status, payload) {
   res.end(text);
 }
 
-/** identity 映射（飞书 user_id → org_id）；未映射或已退役都返回 null */
+/** identity 映射（飞书 user_id → org_id）；未映射、已退役或跨域多行歧义都返回 null（fail-closed） */
 function mappedIdentity(db, imUserId) {
-  return (
-    db
-      .prepare("SELECT org_id, domain_id FROM identity WHERE im_source = 'feishu' AND im_userid = ? AND retired_at IS NULL")
-      .get(imUserId) ?? null
-  );
+  const rows = db
+    .prepare("SELECT org_id, domain_id FROM identity WHERE im_source = 'feishu' AND im_userid = ? AND retired_at IS NULL")
+    .all(imUserId);
+  return rows.length === 1 ? rows[0] : null;
 }
 
 /** 该对象当前未决的待签（按「产生这张待签的那一跳」锚定，与 sign 同口径） */

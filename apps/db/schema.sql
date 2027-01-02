@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS approval (
 
 -- 11 身份映射：IM 身份 → 组织节点。账号以 IM 为准（`AGENTS.md` §7「身份只从 token 取」段）：本表只做映射，
 --    未映射即拒办（IDENTITY_NOT_MAPPED），不自动建号；token 的 org_id 只能来自本表。
+--    主键 (domain_id, im_source, im_userid)：同 IM 账号在不同域可各绑一条；域内 im_source+im_userid 唯一。
 CREATE TABLE IF NOT EXISTS identity (
   im_source  TEXT NOT NULL CHECK (im_source IN ('feishu', 'wecom', 'dingtalk', 'manual')),
   im_userid  TEXT NOT NULL,
@@ -162,7 +163,7 @@ CREATE TABLE IF NOT EXISTS identity (
   org_id     TEXT NOT NULL REFERENCES org_node(org_id),
   created_at TEXT NOT NULL,
   retired_at TEXT,
-  PRIMARY KEY (im_source, im_userid)
+  PRIMARY KEY (domain_id, im_source, im_userid)
 );
 
 -- 12 一次性编号：卡片协议（消费纪律见 `apps/channel-feishu/src/callback.mjs` 头注：先消费再落账，内核失败即释放）。nonce 即主键，重放靠

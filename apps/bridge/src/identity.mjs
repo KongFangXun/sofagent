@@ -1,10 +1,10 @@
 // apps/bridge/src/identity.mjs · 身份与 token：IM 身份为准，token 只是传输层
 // 口径（`AGENTS.md` §7「身份只从 token 取」段）：
-//   · 账号以 IM 为准：identity 表把 (im_source, im_userid) 映射到 org_node.org_id；
-//     未映射即拒办（IDENTITY_NOT_MAPPED），不自动建号。
+//   · 账号以 IM 为准：identity 表把 (domain_id, im_source, im_userid) 映射到 org_node.org_id；
+//     同 IM 账号跨域可各绑一行；未映射即拒办（IDENTITY_NOT_MAPPED），不自动建号。
 //   · token = HMAC-SHA256，密钥只从环境变量 SOFAGENT_TOKEN_SECRET 读；缺则抛 TOKEN_SECRET_NOT_SET，
 //     不提供内置默认密钥（内置密钥等于把验签做成装饰）。
-//   · 人的 payload = { org_id, im_source, im_userid, iat, exp }（版本 `t1`），TTL 写死 3600 秒。
+//   · 人的 payload = { org_id, domain_id, im_source, im_userid, iat, exp }（版本 `t1`），TTL 写死 3600 秒。
 //   · bot 的 payload = { bot_id, domain_id, iat, exp }（版本 `t2`）：bot 没有 identity 行，
 //     它的在册依据是 `bot_binding`——签发时查一次，**验签时再查一次**（退役当轮即失效）。
 //     带 bot 凭据的请求只能落进 `ctx.bot_id`（见 server.mjs），不得靠 `ctx.actor` 旁路。
@@ -83,18 +83,32 @@ function fail(code, message) {
   return { ok: false, error: { code, message, retryable: false } };
 }
 
-/** 查映射：identity 与 org_node 都未退役才算在册；任一处退役或缺行都按未映射处理（fail-closed） */
-function mapped(db, imSource, imUserid) {
-  const row = db
+/**
+ * 查映射：identity 与 org_node 都未退役才算在册；任一处退役或缺行都按未映射处理（fail-closed）。
+ * 按域：domainId 为非空字符串 → 按 (domain_id, im_source, im_userid) 精确取本域行；缺省/空 → 取该账号全部行：
+ * 恰 1 行才用它；0 行或多于 1 行（跨域歧义，fail-closed 按未映射）一律 null。
+ */
+function mapped(db, imSource, imUserid, domainId) {
+  const hasDomain = typeof domainId === 'string' && domainId.trim() !== '';
+  const rows = db
     .prepare(
-      `SELECT i.org_id, i.domain_id,
-              i.retired_at AS identity_retired_at,
-              o.retired_at AS org_retired_at
-         FROM identity i
-         JOIN org_node o ON o.org_id = i.org_id
-        WHERE i.im_source = ? AND i.im_userid = ?`
+      hasDomain
+        ? `SELECT i.org_id, i.domain_id,
+                i.retired_at AS identity_retired_at,
+                o.retired_at AS org_retired_at
+           FROM identity i
+           JOIN org_node o ON o.org_id = i.org_id
+          WHERE i.domain_id = ? AND i.im_source = ? AND i.im_userid = ?`
+        : `SELECT i.org_id, i.domain_id,
+                i.retired_at AS identity_retired_at,
+                o.retired_at AS org_retired_at
+           FROM identity i
+           JOIN org_node o ON o.org_id = i.org_id
+          WHERE i.im_source = ? AND i.im_userid = ?`
     )
-    .get(imSource, imUserid);
+    .all(...(hasDomain ? [domainId, imSource, imUserid] : [imSource, imUserid]));
+  if (rows.length !== 1) return null;
+  const row = rows[0];
   if (!row || row.identity_retired_at || row.org_retired_at) return null;
   return { org_id: row.org_id, domain_id: row.domain_id };
 }
@@ -168,7 +182,7 @@ export function issueBotToken(db, { bot_id: botId, domain_id: domainId } = {}) {
  * 签发：org_id 只能来自 identity 表，不接受调用方指定（否则等于自封域内身份）。
  * 返回 { ok, token, claims } 或 { ok:false, error:{ code: 'IDENTITY_NOT_MAPPED' } }
  */
-export function issueToken(db, { im_source: imSource, im_userid: imUserid } = {}) {
+export function issueToken(db, { im_source: imSource, im_userid: imUserid, domain_id: domainId } = {}) {
   if (!imSource || !imUserid) return fail('INVALID_ARG', '缺 im_source / im_userid');
   let key;
   try {
@@ -176,7 +190,7 @@ export function issueToken(db, { im_source: imSource, im_userid: imUserid } = {}
   } catch (e) {
     return fail(e.code, e.message);
   }
-  const m = mapped(db, imSource, imUserid);
+  const m = mapped(db, imSource, imUserid, domainId);
   if (!m) {
     // R8：内部身份串不进回执；细节进日志，IDENTITY_NOT_MAPPED code 保留
     console.error(`identity 无映射: ${imSource}:${imUserid}`);
@@ -184,7 +198,7 @@ export function issueToken(db, { im_source: imSource, im_userid: imUserid } = {}
   }
 
   const iat = Math.floor(Date.now() / 1000);
-  const claims = { org_id: m.org_id, im_source: imSource, im_userid: imUserid, iat, exp: iat + TOKEN_TTL_SECONDS };
+  const claims = { org_id: m.org_id, domain_id: m.domain_id, im_source: imSource, im_userid: imUserid, iat, exp: iat + TOKEN_TTL_SECONDS };
   const body = `${TOKEN_VERSION}.${b64u(JSON.stringify(claims))}`;
   const token = `${body}.${b64u(sign(body, key))}`;
   return { ok: true, token, claims };
@@ -194,7 +208,7 @@ export function issueToken(db, { im_source: imSource, im_userid: imUserid } = {}
  * 签发受限 agent token（`t3`）：带 scope 闭集 + jti 撤销标识，org_id 只从 identity 表映射取。
  * scope 必须非空且全在 ALLOWED_AGENT_SCOPES 内，否则 INVALID_ARG 拒签。
  */
-export function issueScopedToken(db, { im_source: imSource, im_userid: imUserid, scope, ttlSeconds } = {}) {
+export function issueScopedToken(db, { im_source: imSource, im_userid: imUserid, scope, ttlSeconds, domain_id: domainId } = {}) {
   if (!imSource || !imUserid) return fail('INVALID_ARG', '缺 im_source / im_userid');
   const scopes = normalizeScope(scope);
   if (!scopes) return fail('INVALID_ARG', 'scope 须为非空数组且每项都在受限 agent scope 闭集内');
@@ -209,7 +223,7 @@ export function issueScopedToken(db, { im_source: imSource, im_userid: imUserid,
   } catch (e) {
     return fail(e.code, e.message);
   }
-  const m = mapped(db, imSource, imUserid);
+  const m = mapped(db, imSource, imUserid, domainId);
   if (!m) {
     console.error(`identity 无映射（scoped）: ${imSource}:${imUserid}`);
     return fail('IDENTITY_NOT_MAPPED', 'identity 表无映射（不自动建号）');
@@ -221,6 +235,7 @@ export function issueScopedToken(db, { im_source: imSource, im_userid: imUserid,
     scope: scopes,
     jti: crypto.randomUUID(),
     org_id: m.org_id,
+    domain_id: m.domain_id,
     im_source: imSource,
     im_userid: imUserid,
     iat,
@@ -273,6 +288,7 @@ export function refreshScopedToken(db, token, { scope, ttlSeconds } = {}) {
     im_userid: v.claims.im_userid,
     scope: nextScope,
     ttlSeconds: ttl,
+    domain_id: v.claims.domain_id,
   });
   if (!next.ok) return next;
   const rev = revokeScopedToken(db, v.claims.jti, 'refreshed');
@@ -360,13 +376,16 @@ export function verifyToken(db, token) {
   }
 
   // 映射必须现今仍在：token 有效不等于这个人还在册
-  const m = mapped(db, claims.im_source, claims.im_userid);
+  const m = mapped(db, claims.im_source, claims.im_userid, typeof claims.domain_id === 'string' ? claims.domain_id : undefined);
   if (!m) {
     // R8：内部身份串不进回执；细节进日志，IDENTITY_NOT_MAPPED code 保留
     console.error(`identity 已无映射: ${claims.im_source}:${claims.im_userid}`);
     return fail('IDENTITY_NOT_MAPPED', 'identity 表已无映射');
   }
   if (m.org_id !== claims.org_id) return fail('TOKEN_INVALID', 'token 的 org_id 与 identity 表不符');
+  if (typeof claims.domain_id === 'string' && m.domain_id !== claims.domain_id) {
+    return fail('TOKEN_INVALID', 'token 的 domain_id 与 identity 表不符');
+  }
 
   if (isScoped) {
     if (!normalizeScope(claims.scope) || typeof claims.jti !== 'string' || claims.jti.trim() === '') {
@@ -428,9 +447,9 @@ function parseArgs(argv) {
   } else {
     if (!out.source || !out.userid) {
       throw new Error(
-        '用法：node apps/bridge/src/identity.mjs issue --db <库> --source <feishu|wecom|dingtalk|manual> --userid <id>\n' +
+        '用法：node apps/bridge/src/identity.mjs issue --db <库> --source <feishu|wecom|dingtalk|manual> --userid <id> [--domain <domain_id>]\n' +
           '      node apps/bridge/src/identity.mjs issue --db <库> --source bot --userid <bot_id> --domain <domain_id>\n' +
-          '      node apps/bridge/src/identity.mjs issue-scoped --db <库> --source manual --userid <id> --scope object:read,todo:read [--ttl-seconds <正整数>]\n' +
+          '      node apps/bridge/src/identity.mjs issue-scoped --db <库> --source manual --userid <id> --scope object:read,todo:read [--ttl-seconds <正整数>] [--domain <domain_id>]\n' +
           '      （纯 context:read/context:write scope 的 TTL 上限为 30 天 2592000 秒，缺省仍为 3600 秒；混入其它 scope 上限 3600 秒）\n' +
           '      node apps/bridge/src/identity.mjs revoke-scoped --db <库> --jti <uuid>'
       );
@@ -475,10 +494,11 @@ if (invokedAsSelf()) {
               im_userid: o.userid,
               scope: o.scope.split(',').map((s) => s.trim()).filter(Boolean),
               ...(o.ttlSeconds !== undefined ? { ttlSeconds: o.ttlSeconds } : {}),
+              ...(o.domain ? { domain_id: o.domain } : {}),
             })
           : o.source === 'bot'
             ? issueBotToken(db, { bot_id: o.userid, domain_id: o.domain })
-            : issueToken(db, { im_source: o.source, im_userid: o.userid });
+            : issueToken(db, { im_source: o.source, im_userid: o.userid, ...(o.domain ? { domain_id: o.domain } : {}) });
         if (!r.ok) {
           console.error(`${r.error.code}：${r.error.message}`);
           process.exit(1);

@@ -677,15 +677,21 @@ export async function patchCardMessage({ message_id: messageId, card } = {}) {
  *
  * @returns {{receive_id:string, receive_id_type:'user_id'|'open_id'}|null}
  */
-export function resolveFeishuReceive(db, orgId) {
+export function resolveFeishuReceive(db, orgId, domainId) {
+  const hasDomain = typeof domainId === 'string' && domainId.trim() !== '';
   const row = db
     .prepare(
-      `SELECT im_userid FROM identity
+      hasDomain
+        ? `SELECT im_userid FROM identity
+        WHERE org_id = ? AND domain_id = ? AND im_source = 'feishu' AND retired_at IS NULL
+        ORDER BY CASE WHEN substr(im_userid, 1, 3) = 'ou_' THEN 1 ELSE 0 END, created_at
+        LIMIT 1`
+        : `SELECT im_userid FROM identity
         WHERE org_id = ? AND im_source = 'feishu' AND retired_at IS NULL
         ORDER BY CASE WHEN substr(im_userid, 1, 3) = 'ou_' THEN 1 ELSE 0 END, created_at
         LIMIT 1`
     )
-    .get(orgId);
+    .get(...(hasDomain ? [orgId, domainId] : [orgId]));
   const id = row?.im_userid;
   if (!id) return null;
   // 判前缀用 substr / startsWith，不用 LIKE 'ou_%'：_ 是单字符通配，ouXuser 会被误判成 open_id

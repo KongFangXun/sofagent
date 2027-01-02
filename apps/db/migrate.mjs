@@ -10,6 +10,8 @@
 //   · 文件名 `<序号>_<主题>.sql`，同目录 `*.rollback.sql` 为回滚件（不参与正向执行）；
 //   · 文件头一行 `-- guard: <table>.<column>` 声明幂等守卫；migrate 用 PRAGMA table_info 查列，
 //     已在则跳过并打印 already —— 二跑不会报 duplicate column；
+//   · 底座表 PK 演进另用 `-- rebuild: <table> pk=<col1>,...`（与 guard 互斥，目标须在 REBUILD_WHITELIST 内）；
+//     现表 PK 列与指令逐项全等即 already，否则整表重建（同事务，失败回滚）；
 //   · 每件单独一个事务，失败即整件回滚并报错，不留半件。
 // 退出码：0 成功（含重入无变更）· 1 失败 · 2 用法错
 
@@ -22,6 +24,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SCHEMA_VERSION = 1;
 export const SCHEMA_PATH = path.join(HERE, 'schema.sql');
 const MIGRATIONS_DIR = path.join(HERE, 'migrations');
+
+/** 底座表 PK 演进白名单：`-- rebuild:` 只允许指名白名单内的表（RP-25 事故教训：底座表约束演进须走迁移脚本 + 白名单） */
+export const REBUILD_WHITELIST = Object.freeze(['identity']);
 
 function failUsage(msg) {
   console.error(`用法错：${msg}`);
@@ -82,6 +87,17 @@ function guardOf(sql) {
     opts[k] = v;
   }
   return { table: m[1], column: m[2], notnull: opts.notnull, dflt: opts.default };
+}
+
+/**
+ * 文件头 `-- rebuild: <table> pk=<col1>,<col2>,...`：底座表 PK 演进（整表重建迁移）。
+ * 与 `-- guard:` 互斥；rebuild 目标须在 REBUILD_WHITELIST 内。
+ * 幂等判据：现表 PK 列（PRAGMA table_info 里 pk>0 按 pk 序号升序）与指令 `pk=` 逐项全等即 already。
+ */
+function rebuildOf(sql) {
+  const m = sql.match(/^\s*--\s*rebuild:\s*([A-Za-z_]\w*)\s+pk=([A-Za-z_]\w*(?:,[A-Za-z_]\w*)*)\s*$/m);
+  if (!m) return null;
+  return { table: m[1], pk: m[2].split(',') };
 }
 
 /** PRAGMA table_info 里那一列（不存在给 null）；table 只来自文件头声明，经字符类校验 */
@@ -421,6 +437,39 @@ function applyMigrations(db) {
   for (const file of migrationFiles()) {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
     const guard = guardOf(sql);
+    const rebuild = rebuildOf(sql);
+    if (guard && rebuild) {
+      throw new Error(`增量件 ${file} 不得同时声明 -- guard: 与 -- rebuild:（两种守卫互斥）`);
+    }
+    if (rebuild) {
+      if (!REBUILD_WHITELIST.includes(rebuild.table)) {
+        throw new Error(
+          `增量件 ${file}：rebuild 表 ${rebuild.table} 不在底座表 PK 演进白名单（${[...REBUILD_WHITELIST].join(', ')}）`
+        );
+      }
+      const pkCols = db
+        .prepare(`PRAGMA table_info(${rebuild.table})`)
+        .all()
+        .filter((c) => Number(c.pk) > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((c) => c.name);
+      const already =
+        pkCols.length === rebuild.pk.length && pkCols.every((c, i) => c === rebuild.pk[i]);
+      if (already) {
+        skipped.push({ file, guard: `${rebuild.table}.rebuild`, status: 'already' });
+        continue;
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(sql);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw new Error(`增量件失败：${file}（${e.message}）`);
+      }
+      applied.push({ file, guard: `${rebuild.table}.rebuild` });
+      continue;
+    }
     if (guard && guard.column === '*') {
       const chk = tableShapeCheck(db, sql);
       if (chk.bad.length > 0) {

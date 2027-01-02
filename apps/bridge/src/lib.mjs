@@ -732,6 +732,8 @@ export async function handoff(db, ontology, ctx = {}, args = {}) {
 
   let toKind = null;
   let toRef = null;
+  // 直接指派到 org（区别于 reject 由上一环解析出的 org 去向）；D-3 域内属主校验在事务前跑
+  let directOrg = false;
   if (verdict === 'reject') {
     // 退回不能指定具体人：只认 prev，由服务端解析，防「把件塞给谁」
     if (to !== 'prev') return fail('INVALID_ARG', 'verdict=reject 时 to 只能是 prev（服务端解析）', false);
@@ -747,6 +749,7 @@ export async function handoff(db, ontology, ctx = {}, args = {}) {
   } else if (action.to_orgs.includes(to)) {
     toKind = 'org';
     toRef = to;
+    directOrg = true;
   } else {
     return fail('DOWNSTREAM_NOT_FOUND', `${to} 不在 ${actionId} 的合法去向内`, false);
   }
@@ -955,6 +958,17 @@ export async function handoff(db, ontology, ctx = {}, args = {}) {
       }
     }
 
+
+    // D-3（U-4 支 A）：to.orgs 是域内唯一 org id；跨域 / 不存在的 org 在本域不可达，
+    // 与「不在合法去向」同形同文案（不泄露 org 在别域存在）。排在会话闸之后、起待签单之前：
+    // 会话跨域冲突优先于去向不可达，不抢既有拒因；事务内拒绝走 ROLLBACK，不留半条账。
+    if (directOrg) {
+      const owned = db.prepare('SELECT 1 AS x FROM org_node WHERE org_id = ? AND domain_id = ?').get(toRef, cur.domain_id);
+      if (!owned) {
+        db.exec('ROLLBACK');
+        return fail('DOWNSTREAM_NOT_FOUND', `${to} 不在 ${actionId} 的合法去向内`, false);
+      }
+    }
 
     if (verdict === 'reject') {
       // 退回即否定「这一版」的签字请求：按本域 + target + 版本精确定位，不按 task 批量标——

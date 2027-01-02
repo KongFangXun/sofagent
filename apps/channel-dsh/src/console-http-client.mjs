@@ -237,8 +237,8 @@ export function createConsoleHttpClient(opts = {}) {
       const r = await send('GET', `/v1/object/${encodeURIComponent(String(ref))}`);
       return r.status === 404 ? null : mustOk(r);
     },
-    async readIdentity({ source, userid } = {}) {
-      const r = await send('GET', '/v1/identity/lookup', { query: { source, userid } });
+    async readIdentity({ source, userid, domain } = {}) {
+      const r = await send('GET', '/v1/identity/lookup', { query: { source, userid, domain } });
       if (r.status === 404) {
         // 跨域精确行：服务端只回 external_domain 标记（不带行内容），交桥按基线「跨域不回落 manual」拒办
         const e = r.json?.error;

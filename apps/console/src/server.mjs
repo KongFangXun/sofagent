@@ -725,7 +725,7 @@ export function createConsoleServer({ db, ontology, feishu = null, contextStore 
           // receive_id_type 必须跟着值的形态走，否则飞书拒收）。
           const recv = hasReceiveId
             ? { receive_id: body.receive_id, receive_id_type: 'chat_id' }
-            : resolveFeishuReceive(db, claims.org_id);
+            : resolveFeishuReceive(db, ap.signer_org_id, ap.domain_id);
           if (!recv) {
             // R8：内部 org_id 不进回执；细节进服务端日志，ANCHOR_NOT_FOUND code 保留
             console.error(`identity 无 feishu 映射: ${claims.org_id}`);
@@ -1084,11 +1084,21 @@ export function createConsoleServer({ db, ontology, feishu = null, contextStore 
           const source = url.searchParams.get('source');
           const userid = url.searchParams.get('userid');
           if (!source || !userid) return fail(res, 'INVALID_ARG', '缺 source 或 userid');
-          const row = db.prepare('SELECT im_source, im_userid, org_id, domain_id, retired_at FROM identity WHERE im_source = ? AND im_userid = ?').get(source, userid);
-          if (!row) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不存在');
-          // 跨域精确行：不返回行内容，只回 external_domain 标记（+ 是否已退役）——让桥按基线「跨域精确行不得回落 manual」处理
-          if (!myDomains.has(row.domain_id)) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不在本域', { external_domain: true, retired: Boolean(row.retired_at) });
-          return json(res, 200, { ok: true, identity: row });
+          const domain = url.searchParams.get('domain');
+          if (domain) {
+            const row = db.prepare('SELECT im_source, im_userid, org_id, domain_id, retired_at FROM identity WHERE im_source = ? AND im_userid = ? AND domain_id = ?').get(source, userid, domain);
+            if (!row) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不存在');
+            // 跨域精确行：不返回行内容，只回 external_domain 标记（+ 是否已退役）——让桥按基线「跨域精确行不得回落 manual」处理
+            if (!myDomains.has(row.domain_id)) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不在本域', { external_domain: true, retired: Boolean(row.retired_at) });
+            return json(res, 200, { ok: true, identity: row });
+          }
+          const rows = db.prepare('SELECT im_source, im_userid, org_id, domain_id, retired_at FROM identity WHERE im_source = ? AND im_userid = ?').all(source, userid);
+          if (rows.length === 0) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不存在');
+          // 同账号跨域多行：只按本 token 域集合过滤；过滤后恰 1 行回该行，否则不泄露（多行歧义 fail-closed）
+          const inDomains = rows.filter((r) => myDomains.has(r.domain_id));
+          if (inDomains.length === 1) return json(res, 200, { ok: true, identity: inDomains[0] });
+          if (rows.length === 1) return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不在本域', { external_domain: true, retired: Boolean(rows[0].retired_at) });
+          return fail(res, 'ANCHOR_NOT_FOUND', 'identity 不存在');
         }
         if (req.method === 'GET' && route === '/v1/role-grant') {
           const org = url.searchParams.get('org');

@@ -15,7 +15,7 @@ export function createHoldCardSender(db) {
     if (!appId || !appSecret) {
       return { ok: false, code: 'FEISHU_NOT_CONFIGURED', message: '缺 FEISHU_APP_ID / FEISHU_APP_SECRET' };
     }
-    const receive = resolveFeishuReceive(db, hold.requester_org_id);
+    const receive = resolveFeishuReceive(db, hold.requester_org_id, hold.domain_id);
     if (!receive?.receive_id) {
       return { ok: false, code: 'ANCHOR_NOT_FOUND', message: '待签人无飞书映射' };
     }

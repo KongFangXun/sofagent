@@ -344,7 +344,7 @@ export async function handleEdgeRoute(ctx) {
   const notifyReqId = nonEmpty(body.request_id) ? body.request_id : null;
   let notifyResult = null; let notifyReplayed = false; let recv = null;
   if (notifyReqId) {
-    recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, orgId);
+    recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, ap.signer_org_id, ap.domain_id);
     if (!recv) { console.error(`identity 无 feishu 映射: ${orgId}`); return refuse('ANCHOR_NOT_FOUND', 'identity 无 feishu 映射'); }
     const fp = crypto.createHash('sha256').update(`${id}|${recv.receive_id_type}:${recv.receive_id}|${orgId}`).digest('hex');
     const acq = idemAcquire(db, IDEM_SCOPE_NOTIFY, notifyReqId, fp);
@@ -357,7 +357,7 @@ export async function handleEdgeRoute(ctx) {
     json(res, 409, { ok: false, error: { code: 'STATE_CONFLICT', message: `审批卡通知冷却中（同一 approval ${NOTIFY_COOLDOWN_MS / 1000}s 至多一次）`, retryable: true } });
     return true;
   }
-  if (!recv) recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, orgId);
+  if (!recv) recv = hasChat ? { receive_id: body.chat_id, receive_id_type: 'chat_id' } : resolveFeishuReceive(db, ap.signer_org_id, ap.domain_id);
   if (!recv) { console.error(`identity 无 feishu 映射: ${orgId}`); return refuse('ANCHOR_NOT_FOUND', 'identity 无 feishu 映射'); }
   let sent = null;
   if (!notifyResult) {
