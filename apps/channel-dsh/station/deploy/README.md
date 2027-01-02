@@ -45,5 +45,5 @@
 | `gate-profiles.json` | 生产 `/opt/station/gate-profiles.json`，入仓时字节一致 | `f722ba0306dbab74` |
 | `daily-fresh-eyes-trigger.py` | 生产 `/opt/station/daily-fresh-eyes-trigger.py`，仅 `PROMPT` 路径改指本目录 | `5c191769219d069a`（源件） |
 | `daily-fresh-eyes-prompt.txt` | 生产 `/opt/station/daily-fresh-eyes-prompt.txt`，第 5 步路径改指本目录与 `/var/lib/sofagent/daily-reports/` | `b26558702ce3788d`（源件） |
-| `daily-report-save.py` | 生产 `/opt/station/daily-report-save.py`，写入目录改 `/var/lib/sofagent/daily-reports/` | `7a7eeb08c20a2ba8`（源件） |
+| `daily-report-save.py` | 生产 `/opt/station/daily-report-save.py`，写入目录改 `/var/lib/sofagent/daily-reports/`(首行自动加日报时间) | `7a7eeb08c20a2ba8`（源件） |
 | `daily-report-push.sh` | 生产 `/opt/station/daily-report-push.sh`，默认读路径改 `/var/lib/sofagent/daily-reports/` | `8d7a434c4266b78f`（源件） |
