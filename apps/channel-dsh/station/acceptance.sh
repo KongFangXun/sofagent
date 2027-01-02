@@ -609,7 +609,7 @@ fi
 
 # A-18：观测完整率——窗口内新工单是否在同一 traceId 下齐备「gate_decision + 桥控制面（gate_verdict/submitted）」span。
 # 口径：窗口 ACCEPTANCE_WINDOW_MIN（默认 1440 分钟）；Langfuse 未配置/无凭证/窗口内无新工单 → not-measured；≥0.9 真实通过，<0.9 FAIL。
-# 分母口径：只算到过 gate 的工单（trace 含 gate_decision span）；trace 无 gate_decision（404 / chat·探针类不进 gate / dropped 未到 gate）不进分母，单列「未到 gate 不计」。trace 有 gate_decision 但无 gate_verdict/submitted → 仍计 FAIL（gate 流程中断）。
+# 分母口径：只算桥介入过的工单（trace 含 gate_decision span，桥首跳 reroute 即 emit）；trace 无 gate_decision（404 / dropped 未到 gate / DSH 自闭环桥从未介入）不进分母，单列「未到 gate 不计」。探针·chat 类若已被桥派出仍进分母。trace 有 gate_decision 但无 gate_verdict/submitted → 计 FAIL（派出后未出 verdict：chat 短路 / held / 人工 stop / 真断点，判据不区分）。
 # 取数键对齐桥侧：traceId = sha256Hex('lf-trace:'+ticketId+':ticket')[:32]，会话锚 worker-<ticket.id>。
 # 工单源：DSH orchestrator 库 ticket 表（KV id/value JSON，含 createdAt/updatedAt）——桥 HTTP 模式（STATION_BRIDGE_HTTP=1）下 ticket 不落 console.db object_state，改读 DSH_DB；ticketId 即 DSH 内部 id（32hex），objectRef 口径 dsh-ticket:<id>。
 # 时间窗：DSH ticket value JSON 的 updatedAt（ISO）；时间戳不可解析的工单不计入分母，单列异常。
