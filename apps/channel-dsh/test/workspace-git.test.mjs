@@ -489,6 +489,68 @@ describe('cleanupEndedWorktree', () => {
     assert.ok(logs.some((m) => m.includes(`ORPHAN ${BRANCH}`)), 'log 应记 ORPHAN <branch>');
   });
 
+  /** PR 模式（档位 1）：worktree 检出 bot/<name>（prepare 建），PR 合并后 main 前进 → 清理须认 bot/ 前缀。
+   *  夹具与 buildFixture 同构，但分支名用 bot/<name>；与 agent/ 路径共用 merge-base 门禁 + remove + branch -d 三步。 */
+  function buildBotFixture(prefix) {
+    const root = mkTmp(prefix);
+    const mirror = path.join(root, 'mirror.git');
+    mustGit(root, ['init', '--bare', mirror]);
+    mustGit(root, ['-C', mirror, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
+    const seed = path.join(root, 'seed');
+    fs.mkdirSync(seed);
+    mustGit(seed, ['init', '-b', 'main']);
+    mustGit(seed, ['config', 'user.name', 'Test']);
+    mustGit(seed, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
+    mustGit(seed, ['add', '.']);
+    mustGit(seed, ['commit', '-qm', 'init']);
+    mustGit(seed, ['push', '-q', mirror, 'main:main']);
+    const mainWt = path.join(root, 'main-wt');
+    mustGit(root, ['-C', mirror, 'worktree', 'add', mainWt, 'main']);
+    const workRoot = path.join(root, 'work');
+    fs.mkdirSync(workRoot);
+    const dshDir = path.join(workRoot, NAME);
+    mustGit(root, ['-C', mirror, 'worktree', 'add', '-b', 'bot/' + NAME, dshDir, 'main']);
+    return { root, mirror, mainWt, workRoot, dshDir };
+  }
+
+  test('⑨ PR 模式 bot/<name> 分支已合并 → removed、分支被删（cleanupEndedWorktree 认 bot/ 前缀）', () => {
+    const { mirror, dshDir } = buildBotFixture('ws-bot-');
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, [dshDir]);
+    assert.deepEqual(r.skipped, []);
+    assert.equal(fs.existsSync(dshDir), false, 'bot/ worktree 目录应被移除');
+    assert.equal(mustGit(mirror, ['branch', '--list', 'bot/' + NAME]), '', 'bot/<name> 分支应被删除');
+    assert.ok(logs.some((m) => m.includes('removed')), 'log 应记 removed');
+  });
+
+  test('⑩ PR 模式 bot/<name> 未合并（PR open 中）→ skipped 含目录、目录/分支都在', () => {
+    const { mirror, dshDir } = buildBotFixture('ws-bot-unmerged-');
+    mustGit(dshDir, ['config', 'user.name', 'Test']);
+    mustGit(dshDir, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(dshDir, 'b.txt'), 'b\n');
+    mustGit(dshDir, ['add', '.']);
+    mustGit(dshDir, ['commit', '-qm', 'pr open']);
+    const logs = [];
+    const r = cleanupEndedWorktree(TICKET, { workRoot: path.dirname(dshDir), log: (m) => logs.push(m) });
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.skipped, [dshDir]);
+    assert.equal(fs.existsSync(dshDir), true);
+    assert.ok(mustGit(mirror, ['branch', '--list', 'bot/' + NAME]).includes('bot/'), '未合并 bot/ 分支必须保留');
+    assert.ok(logs.some((m) => m.includes('branch unmerged')), 'log 应记 branch unmerged');
+  });
+
+  test('⑪ listOrphanBranches prefix=bot/ → 只认 bot/ 孤儿，agent/ 不混入', () => {
+    const { mirror, dshDir } = buildFixture('ws-list-bot-');
+    mustGit(mirror, ['branch', 'bot/x', 'main']);
+    mustGit(mirror, ['branch', 'agent/y', 'main']);
+    // 默认 agent/ 视角：agent/y 是孤儿，bot/x 不算
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror }), ['agent/y']);
+    // bot/ 视角：bot/x 是孤儿，agent/y 不算
+    assert.deepEqual(listOrphanBranches({ mainGitDir: mirror, prefix: 'bot/' }), ['bot/x']);
+  });
+
   test('⑧ listOrphanBranches：无 worktree 的 agent/* 为孤儿；有 worktree 的不是；同前缀非 agent/ 分支不算；失败关闭为空', () => {
     const { mirror, dshDir, root } = buildFixture('ws-list-');
     // 夹具里 agent/<name> 有 worktree → 非孤儿

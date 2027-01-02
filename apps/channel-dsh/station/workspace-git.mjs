@@ -382,7 +382,19 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
     // Read-only gate: is agent/<name> already merged into the main repo's HEAD?
     // 不能先 `branch -d`：git 拒删「被 worktree 检出中」的分支（cannot delete branch used by worktree），
     // 故用 merge-base --is-ancestor 做判定；未合并 → 目录分支都不动，原子 skip。
-    const branch = 'agent/' + path.basename(realDir);
+    // 分支名探测：PR 模式 worktree 检出 bot/<name>（prepare 建），DSH fork 票检出 agent/<name>（wake 复活）。
+    // Probe branch: PR-mode worktrees sit on bot/<name>, DSH fork tickets revive on agent/<name>.
+    // 先读 worktree 自身 HEAD（symbolic-ref）拿实际分支名，再校验前缀 ∈ {agent/, bot/}，杜绝「目录名→分支名」误推。
+    const curRef = run(['-C', realDir, 'symbolic-ref', '--quiet', 'HEAD']);
+    const curBranch = curRef.status === 0 ? curRef.stdout.trim().replace(/^refs\/heads\//, '') : '';
+    const branch = (curBranch === 'agent/' + path.basename(realDir) || curBranch === 'bot/' + path.basename(realDir))
+      ? curBranch
+      : null;
+    if (!branch) {
+      skipped.push(dir);
+      log(`worktree-cleanup: skip ${ent.name} (branch not agent/ or bot/ or detached) [${curBranch || 'detached'}]`);
+      continue;
+    }
     const anc = run(['-C', mainGitDir, 'merge-base', '--is-ancestor', branch, 'HEAD']);
     if (anc.status !== 0) {
       skipped.push(dir);
@@ -430,15 +442,17 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
  * 主仓不存在 / 非目录 / git 失败 → 返回 `[]`（巡检失败关闭为空，不抛）。
  */
 // TODO(df3): 接巡检脚本或 CLI，当前仅测试调用，无生产消费方
-export function listOrphanBranches({ mainGitDir, gitBin = 'git', log = () => {} } = {}) {
+export function listOrphanBranches({ mainGitDir, prefix = 'agent/', gitBin = 'git', log = () => {} } = {}) {
   if (typeof mainGitDir !== 'string' || !mainGitDir) return [];
+  // 前缀白名单：只认 agent/ 与 bot/（防巡检误扫普通分支）
+  const safePrefix = prefix === 'bot/' ? 'bot/' : 'agent/';
   const run = (args) => {
     const r = spawnSync(gitBin, [...GIT_SAFE_SPAWN_PREFIX, ...args], {
       shell: false, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', env: CLEANUP_GIT_ENV,
     });
     return { status: r && typeof r.status === 'number' ? r.status : -1, stdout: String(r?.stdout ?? ''), stderr: String(r?.stderr ?? '') };
   };
-  const refs = run(['-C', mainGitDir, 'for-each-ref', 'refs/heads/agent', '--format=%(refname:short)']);
+  const refs = run(['-C', mainGitDir, 'for-each-ref', 'refs/heads/' + safePrefix.replace(/\/$/, ''), '--format=%(refname:short)']);
   if (refs.status !== 0) { log(`worktree-cleanup: orphan-list skip (for-each-ref rc=${refs.status})`); return []; }
   const listed = run(['-C', mainGitDir, 'worktree', 'list', '--porcelain']);
   if (listed.status !== 0) { log(`worktree-cleanup: orphan-list skip (worktree list rc=${listed.status})`); return []; }
@@ -447,7 +461,7 @@ export function listOrphanBranches({ mainGitDir, gitBin = 'git', log = () => {} 
     if (line.startsWith('branch refs/heads/')) inUse.add(line.slice('branch refs/heads/'.length).trim());
   }
   return refs.stdout.split('\n').map((s) => s.trim())
-    .filter((b) => b.startsWith('agent/') && !inUse.has(b))
+    .filter((b) => b.startsWith(safePrefix) && !inUse.has(b))
     .sort();
 }
 
