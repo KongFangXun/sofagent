@@ -31,11 +31,18 @@ const s1aHome = path.join(tmp, 's1a'); fs.mkdirSync(s1aHome, { recursive: true }
 
 // 本地 mock：飞书（FEISHU_BASE）+ 出域 Gate（/egress）；不触真实外网
 const msgCalls = []; let feishuSeq = 0;
+// 并发用例可控同步点：held 时 POST messages 先 resolve arrived（首调已进入发卡途、幂等占位在飞），再挂起等 release；
+// 非并发用例 held=false，行为逐字不变
+const holdGate = { held: false, arrivedResolve: null, release: null, releasePromise: null };
 const feishuSrv = http.createServer((req, res) => {
-  let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
+  let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => {
     const send = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (req.url.startsWith('/open-apis/auth/v3/tenant_access_token/internal')) return send({ code: 0, tenant_access_token: 't-mock-token' });
-    if (req.url.startsWith('/open-apis/im/v1/messages')) { if (fs.existsSync(notifyFailFlag)) return send({ code: 1, msg: 'mock send fail' }); msgCalls.push(JSON.parse(b)); feishuSeq += 1; return send({ code: 0, data: { message_id: 'om_mock_' + feishuSeq } }); }
+    if (req.url.startsWith('/open-apis/im/v1/messages')) {
+      if (holdGate.held) { holdGate.arrivedResolve?.(); await holdGate.releasePromise; }
+      if (fs.existsSync(notifyFailFlag)) return send({ code: 1, msg: 'mock send fail' });
+      msgCalls.push(JSON.parse(b)); feishuSeq += 1; return send({ code: 0, data: { message_id: 'om_mock_' + feishuSeq } });
+    }
     if (req.url.startsWith('/open-apis/im/v1/chats/')) return send({ code: 0, data: { chat_mode: req.url.endsWith('/oc_okgroup') ? 'group' : 'p2p' } });
     res.writeHead(404); res.end('{}');
   });
@@ -157,18 +164,42 @@ test('seal 并发 2 次同 request_id：只落 1 条链记录（另一路 200 re
   assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
 });
 
-test('notify 并发 2 次同 request_id：只发 1 张卡（另一路 200 replayed 或 in-flight 409 retryable:true 其一）', async () => {
+test('notify 并发 2 次同 request_id：一路 200 首调 + 另一路 409 STATE_CONFLICT retryable:true；第三路重放 200 replayed:true', async () => {
   const rid = 'idem-notify-conc';
   addPending('ap_000205_p3p3p3p3');
   const before = msgCalls.length;
-  const [r1, r2] = await Promise.all([
-    post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok),
-    post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok),
-  ]);
-  const verdicts = [r1, r2].map((x) => (x.status === 200 ? 'replayed-or-first' : (x.status === 409 && x.json.error?.retryable === true ? 'inflight' : 'other')));
-  assert.ok(verdicts.every((v) => v !== 'other'), `两路均为 200 或 in-flight 409：${JSON.stringify([r1.json, r2.json])}`);
-  assert.equal(msgCalls.length, before + 1, '并发只发一张卡');
-  assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
+  // 可控同步点：mock 发卡端点先报「首调已进入发卡途」再挂起，确保第二路在首调占位仍在飞（result_json 未回写）时进入，
+  // 消除调度偶然性：按源码语义，先到者占 first 位并执行发卡，后到者撞在飞占位 → 409 inflight
+  holdGate.held = true;
+  holdGate.releasePromise = new Promise((resolve) => { holdGate.release = resolve; });
+  const arrived = new Promise((resolve) => { holdGate.arrivedResolve = resolve; });
+  try {
+    const a = post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok);
+    await arrived; // A 已落 first 占位、占冷却、进入 sendCard；尚未回写 result_json
+    const b = post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok);
+    const bRes = await b;
+    assert.equal(bRes.status, 409, JSON.stringify(bRes.json));
+    assert.equal(bRes.json.error.code, 'STATE_CONFLICT');
+    assert.equal(bRes.json.error.retryable, true);
+    assert.match(bRes.json.error.message, /进行中/);
+    holdGate.release();
+    const aRes = await a;
+    assert.equal(aRes.status, 200, JSON.stringify(aRes.json));
+    assert.equal(aRes.json.ok, true);
+    assert.match(aRes.json.message_id, /^om_mock_/);
+    assert.ok(!('replayed' in aRes.json), '首调不带 replayed');
+    // A 完成后第三路：占位已带 result_json → 重放 200 replayed:true，回同一 message_id
+    const cRes = await post(notifyPath('ap_000205_p3p3p3p3'), { request_id: rid }, notifyTok);
+    assert.equal(cRes.status, 200, JSON.stringify(cRes.json));
+    assert.equal(cRes.json.ok, true);
+    assert.equal(cRes.json.message_id, aRes.json.message_id);
+    assert.equal(cRes.json.replayed, true);
+    assert.equal(msgCalls.length, before + 1, '并发 + 重放只发一张卡');
+    assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
+  } finally {
+    holdGate.release?.();
+    holdGate.held = false; holdGate.arrivedResolve = null; holdGate.release = null; holdGate.releasePromise = null;
+  }
 });
 
 test('重启后仍幂等：重新 openDb + 重建 server，重放回原 seq / message_id，不再落链发卡', async () => {
