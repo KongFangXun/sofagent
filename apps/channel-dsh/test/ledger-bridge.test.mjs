@@ -1585,6 +1585,10 @@ test('syncTicket_PR模式默认off不执行发布_开启github后真实publisher
 test('syncTicket_PR发布失败退避与重试成功_失败不累加rework不submit_off紧急回退与no_changes如实说明', async () => {
   gateAllow = true;
   const { root, dir } = makeGitWorkDir('lb-pr-backoff-', false);
+  // PR 步前置要求 worktree 处于 bot/<name>（与生产 prepareWorkspace 同形）；本测试验证退避链路，故先切到 bot/worker-bo
+  // The PR-step pre-flight requires the worktree on bot/<name>; put this fixture on bot/worker-bo
+  // so the backoff path under test is actually reached.
+  execFileSync('git', ['checkout', '-q', '-b', 'bot/worker-bo'], { cwd: dir });
   fs.writeFileSync(path.join(dir, 'ok.mjs'), "process.exit(0);\n");
   commitAllGit(dir, 'add ok script');
   const gateProfiles = { timeoutMs: 15000, managedRoots: [root], rules: [{ name: 'ok', match: dir, commands: [['node', 'ok.mjs']] }] };
@@ -1636,6 +1640,7 @@ test('syncTicket_PR发布失败退避与重试成功_失败不累加rework不sub
 
     // 不可信 baseSha 缺失（新仓首同步即有 ready 报告，无 priorBaseHeadSha 且 gateOpts.baseHeadSha 未注入）→ NO_TRUSTED_BASE 且不调 publisher
     const nbFx = makeGitWorkDir('lb-pr-nobase-', false);
+    execFileSync('git', ['checkout', '-q', '-b', 'bot/worker-nb'], { cwd: nbFx.dir }); // 同上：处于 bot/<name> 才进 PR 步
     const nbProfiles = { timeoutMs: 15000, managedRoots: [nbFx.root], rules: [{ name: 'ok', match: nbFx.dir, commands: [['node', 'a.txt']] }] };
     // 用真实通过的 node 脚本配置
     fs.writeFileSync(path.join(nbFx.dir, 'ok.mjs'), 'process.exit(0);\n');
@@ -2354,4 +2359,94 @@ test('parseCliArgs: 旗标缺值与未知旗标抛（CLI 入口按用法错退 2
   assert.throws(() => parseCliArgs(['--state']), /缺值/);
   assert.throws(() => parseCliArgs(['--state', '--daemon']), /缺值/, '下一个旗标不是值');
   assert.throws(() => parseCliArgs(['--daemon', '--unknown', 'x']), /未知旗标/);
+});
+
+// ── PR 模式前置 · 代码②：PR 步对非 bot/ worktree 跳过（DSH fork 票 agent/<name> 不再卡 pr_publish_pending） ──
+// PR-mode pre-flight: skip the PR step when the worktree is not on bot/<name>.
+
+test('PRSKIP syncTicket_worktree在agent分支_PR_MODE_github_门禁pass_不调publisher直接submitted不置pending不告警', async () => {
+  gateAllow = true;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('PRSKIP 测试禁止真实 global fetch'); };
+  // 用 bot/ 名建夹具后切到 agent/<name>：模拟 DSH wake() 以 agent/<name> 复活的 fork worktree
+  const fx = makePrBridgeGit('lb-prskip-agent-', 'bot/worker-fk');
+  execFileSync('git', ['checkout', '-q', '-b', 'agent/worker-fk'], { cwd: fx.dir });
+  const gateProfiles = { timeoutMs: 20000, managedRoots: [fx.root], rules: [{ name: 'psk', match: fx.dir, commands: [['node', 'check.mjs']] }] };
+  const gateOpts = { managedRoots: [fx.root], profiles: gateProfiles, timeoutMs: 20000 };
+  const e = await makeSyncEnv(opcOntology);
+  let pubCalls = 0;
+  let gateRuns = 0;
+  const pubStub = async () => { pubCalls++; return { ok: false, code: 'SHOULD_NOT_RUN', reason: '非 bot/ 分支绝不可调 publisher' }; };
+  const gateWrap = (t, tk, d, o) => { gateRuns++; return runHardGate(t, tk, d, o); };
+  try {
+    const t0 = { id: 'tk-prskip-1', title: 'PR 步跳过验证', createdAt: new Date(Date.now() - 120000).toISOString(), mandate: { actor: { source: 'feishu', id: 'ou_u1' } }, execution: { directory: fx.dir, name: 'worker-fk' } };
+    await e.run({ ...t0, assignments: [] }, {}, { gateOpts }); // 固化 baseHeadSha / targetRepo
+    fs.writeFileSync(path.join(fx.dir, 'feat.mjs'), 'export const a = 1;\n');
+    commitAllGit(fx.dir, 'worker commit on agent branch');
+    const tReady = { ...t0, assignments: [{ id: 'a-fk', state: 'ended', endedAt: '2026-12-30T09:00:00Z', report: { state: 'ready', at: '2026-12-30T09:00:00Z', summary: 'fork 分支上的交付' } }] };
+    const r1 = await e.run(tReady, { STATION_PR_MODE: 'github' }, { gateOpts, runHardGate: gateWrap, publishPullRequest: pubStub, nowMs: () => 1_700_000_000_000 });
+    assert.equal(gateRuns, 1, '门禁照常执行');
+    assert.equal(pubCalls, 0, `PR 步必须跳过，不得调 publisher（实际 ${pubCalls} 次）`);
+    assert.equal(r1.stage, 'submitted', JSON.stringify(r1));
+    assert.ok(!r1.code, JSON.stringify(r1));
+    const cur = JSON.parse(fs.readFileSync(path.join(e.dir, 'state.json'), 'utf8')).tickets[t0.id];
+    assert.notEqual(cur.step, 'pr_publish_pending', '绝不置 pr_publish_pending');
+    assert.equal(cur.publishAttempts, undefined, '不得累计 publishAttempts');
+    assert.equal(cur.nextPublishAt, undefined, '不得置退避 nextPublishAt');
+    assert.ok(!cur.prUrl, '未发布不得写 prUrl');
+    assert.ok(e.main.prepare('SELECT count(*) AS n FROM handoff_record').get().n >= 1, '必须走原 submit 路径建 handoff');
+    const refs = execFileSync('git', ['-C', fx.bare, 'for-each-ref', '--format=%(refname)'], { encoding: 'utf8' });
+    assert.ok(!refs.includes('worker-fk'), '远端绝不可推任何 worker-fk 分支: ' + refs);
+    // 第二轮幂等：仍不调 publisher、不卡退避
+    const r2 = await e.run(tReady, { STATION_PR_MODE: 'github' }, { gateOpts, runHardGate: gateWrap, publishPullRequest: pubStub, nowMs: () => 1_700_000_000_000 });
+    assert.equal(pubCalls, 0);
+    assert.notEqual(r2.stage, 'pr_publish_backoff', JSON.stringify(r2));
+    assert.notEqual(r2.stage, 'pr_publish_failed', JSON.stringify(r2));
+  } finally { e.main.close(); globalThis.fetch = origFetch; gateAllow = true; }
+});
+
+test('PRSKIP syncTicket_worktree在bot分支_PR_MODE_github_门禁pass_照常调publisher_传branchName_bot_name', async () => {
+  gateAllow = true;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('PRSKIP-BOT 测试禁止真实 global fetch'); };
+  const fx = makePrBridgeGit('lb-prskip-bot-', 'bot/worker-bt');
+  const gateProfiles = { timeoutMs: 20000, managedRoots: [fx.root], rules: [{ name: 'pskb', match: fx.dir, commands: [['node', 'check.mjs']] }] };
+  const gateOpts = { managedRoots: [fx.root], profiles: gateProfiles, timeoutMs: 20000 };
+  const e = await makeSyncEnv(opcOntology);
+  const pubArgs = [];
+  const pubStub = async (o) => { pubArgs.push(o); return { ok: true, status: 'no_changes', prUrl: null }; };
+  try {
+    const t0 = { id: 'tk-prskip-2', title: 'PR 步照常执行验证', createdAt: new Date(Date.now() - 120000).toISOString(), mandate: { actor: { source: 'feishu', id: 'ou_u1' } }, execution: { directory: fx.dir, name: 'worker-bt' } };
+    await e.run({ ...t0, assignments: [] }, {}, { gateOpts });
+    fs.writeFileSync(path.join(fx.dir, 'feat.mjs'), 'export const b = 1;\n');
+    commitAllGit(fx.dir, 'worker commit on bot branch');
+    const tReady = { ...t0, assignments: [{ id: 'a-bt', state: 'ended', endedAt: '2026-12-30T09:00:00Z', report: { state: 'ready', at: '2026-12-30T09:00:00Z', summary: 'bot 分支上的交付' } }] };
+    const r1 = await e.run(tReady, { STATION_PR_MODE: 'github' }, { gateOpts, publishPullRequest: pubStub, nowMs: () => 1_700_000_000_000 });
+    assert.equal(pubArgs.length, 1, `bot/ 分支必须调 publisher（实际 ${pubArgs.length} 次）`);
+    assert.equal(pubArgs[0].branchName, 'bot/worker-bt');
+    assert.equal(r1.stage, 'submitted', JSON.stringify(r1));
+  } finally { e.main.close(); globalThis.fetch = origFetch; gateAllow = true; }
+});
+
+test('PRSKIP syncTicket_worktree_detached_HEAD_PR_MODE_github_视为非bot_跳过PR步直接submitted', async () => {
+  gateAllow = true;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('PRSKIP-DET 测试禁止真实 global fetch'); };
+  const fx = makePrBridgeGit('lb-prskip-det-', 'bot/worker-dt');
+  execFileSync('git', ['checkout', '-q', '--detach'], { cwd: fx.dir });
+  const gateProfiles = { timeoutMs: 20000, managedRoots: [fx.root], rules: [{ name: 'pskd', match: fx.dir, commands: [['node', 'check.mjs']] }] };
+  const gateOpts = { managedRoots: [fx.root], profiles: gateProfiles, timeoutMs: 20000 };
+  const e = await makeSyncEnv(opcOntology);
+  let pubCalls = 0;
+  const pubStub = async () => { pubCalls++; return { ok: false, code: 'SHOULD_NOT_RUN' }; };
+  try {
+    const t0 = { id: 'tk-prskip-3', title: 'detached HEAD 跳过验证', createdAt: new Date(Date.now() - 120000).toISOString(), mandate: { actor: { source: 'feishu', id: 'ou_u1' } }, execution: { directory: fx.dir, name: 'worker-dt' } };
+    await e.run({ ...t0, assignments: [] }, {}, { gateOpts });
+    fs.writeFileSync(path.join(fx.dir, 'feat.mjs'), 'export const d = 1;\n');
+    commitAllGit(fx.dir, 'worker commit on detached');
+    const tReady = { ...t0, assignments: [{ id: 'a-dt', state: 'ended', endedAt: '2026-12-30T09:00:00Z', report: { state: 'ready', at: '2026-12-30T09:00:00Z', summary: 'detached 交付' } }] };
+    const r1 = await e.run(tReady, { STATION_PR_MODE: 'github' }, { gateOpts, publishPullRequest: pubStub, nowMs: () => 1_700_000_000_000 });
+    assert.equal(pubCalls, 0, 'detached HEAD 绝不可调 publisher');
+    assert.equal(r1.stage, 'submitted', JSON.stringify(r1));
+  } finally { e.main.close(); globalThis.fetch = origFetch; gateAllow = true; }
 });

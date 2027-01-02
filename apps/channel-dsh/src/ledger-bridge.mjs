@@ -2766,102 +2766,115 @@ async function syncTicketInner(ticket, deps = {}) {
               stage: 'pr_publish_blocked', code: 'BRANCH_OR_REPO_INVALID', object_ref: product.objectRef, main_state: curState,
             };
           }
-          if (rec.nextPublishAt && nowMs < rec.nextPublishAt) {
-            persistRec(st, cfg, ticket.id, rec, deps);
-            return {
-              ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId,
-              stage: 'pr_publish_backoff', code: 'PR_PUBLISH_BACKOFF', nextPublishAt: rec.nextPublishAt, object_ref: product.objectRef, main_state: curState,
-            };
+          // PR 步前置：worktree 当前分支须为 bot/<name>。DSH fork 票（DSH wake() 以 agent/<name> 复活）或尚未迁移到 bot/ 的
+          // worktree 若硬走 publisher，会因 BRANCH_MISMATCH 进入 pr_publish_failed 退避且 step=pr_publish_pending 永不 submit。
+          // 分支不符 → 记日志跳过 PR 步（含退避检查），直接走原 submit 路径：不置 pending、不告警、不改 rec。
+          // Pre-flight: the worktree must sit on bot/<name>. A DSH fork ticket revived on agent/<name>
+          // (or any worktree not yet migrated) would hit BRANCH_MISMATCH → pr_publish_failed backoff with
+          // step=pr_publish_pending and never submit. On mismatch log and fall through to submit untouched.
+          const curBranch = nonEmpty(product.dir) ? runGitReadOnly(['branch', '--show-current'], product.dir) : { ok: false, out: '' };
+          const branchMismatch = !(curBranch.ok && curBranch.out === expectedBranch);
+          if (branchMismatch) {
+            console.log(`[station-bridge] PR 步跳过：分支 ${curBranch.out || '(不可读/detached)'} 非 ${expectedBranch}（fork 票或未迁移）· ticket=${ticket.id}`);
           }
-
-          let reuseCachedPr = false;
-          if (rec.publishedHeadSha && rec.prUrl && nonEmpty(product.dir)) {
-            const hCur = runGitReadOnly(['rev-parse', 'HEAD'], product.dir);
-            if (hCur.ok && hCur.out && hCur.out === rec.publishedHeadSha) {
-              publishPrUrl = rec.prUrl;
-              reuseCachedPr = true;
-            }
-          }
-
-          if (!reuseCachedPr) {
-            const baseForPub = priorBaseHeadSha || (nonEmpty(deps.gateOpts?.baseHeadSha) ? deps.gateOpts.baseHeadSha : null);
-            let pub = null;
-            if (!baseForPub) {
-              pub = { ok: false, code: 'NO_TRUSTED_BASE', reason: '缺少可信 baseHeadSha，拒绝把当前 HEAD 当基线' };
-            } else {
-              try {
-                const pubFn = deps.publishPullRequest || publishPullRequest;
-                pub = await pubFn({
-                  dir: product.dir,
-                  repoName: rec.targetRepo,
-                  owner: env.STATION_GITHUB_OWNER || DEFAULT_GITHUB_OWNER,
-                  branchName: expectedBranch,
-                  baseSha: baseForPub,
-                  gate: hardGateOn && gateInfo ? gateInfo : { status: 'pass', scope: 'gate_off', checks: [] },
-                  summary: lastReport.summary,
-                  title: '[PR] ' + String(ticket.title || expectedBranch).slice(0, 80),
-                  ticketId: ticket.id,
-                  envLike: env,
-                  managedRoots: deps.gateOpts?.managedRoots || undefined,
-                  expectedHeadSha: rec.gateCheckedHeadSha,
-                });
-              } catch (e) {
-                pub = { ok: false, code: 'PR_PUBLISH_ERROR', reason: String(e?.message || e).slice(0, 200) };
-              }
-            }
-
-            if (pub && pub.ok && (pub.status === 'published' || nonEmpty(pub.prUrl))) {
-              const pubHeadOk = nonEmpty(pub.headSha) && /^[0-9a-f]{40}$/i.test(pub.headSha) && pub.headSha === rec.gateCheckedHeadSha;
-              if (!pubHeadOk) {
-                rec.gateCheckedHeadSha = null;
-                rec.lastCheckedReportKey = null;
-                delete rec.lastGateVerdict;
-                rec.prUrl = null;
-                rec.publishedHeadSha = null;
-                // (10/15) setResult：on 走 HTTP，off 原直连
-                const prMismatchPayload = makeResultPayload(ticket, product, lastReport.summary, {
-                  prPublish: { ok: false, code: 'PUBLISH_HEAD_MISMATCH' },
-                });
-                if (taskW) await taskW.setResult(rec.taskId, prMismatchPayload, { request_id: nextTaskReqId('pr-head-mismatch:result') });
-                else getTaskWriter().setResult(rec.taskId, prMismatchPayload, { env });
-                await emitStationAlert('pr_publish_blocked', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'pr_publish_head_changed', reasonCode: 'PUBLISH_HEAD_MISMATCH', detail: 'publisher 返回的 headSha 与门禁钉死 HEAD 不一致或缺失，拒绝送审' }, 'pr-head-mismatch:' + ticket.id, { env, st, rec, nowMs: nowMs }, deps);
-                persistRec(st, cfg, ticket.id, rec, deps);
-                return {
-                  ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, stage: 'pr_publish_head_changed',
-                  code: 'PUBLISH_HEAD_MISMATCH', object_ref: product.objectRef, main_state: curState,
-                };
-              }
-            }
-
-            if (pub && pub.ok && pub.status === 'no_changes') {
-              publishNoChanges = true;
-            } else if (pub && pub.ok && nonEmpty(pub.prUrl)) {
-              rec.prUrl = pub.prUrl;
-              rec.prNumber = pub.prNumber || null;
-              rec.publishedHeadSha = nonEmpty(pub.headSha) ? pub.headSha : (nonEmpty(product.dir) ? (runGitReadOnly(['rev-parse', 'HEAD'], product.dir).out || rec.publishedHeadSha || null) : (rec.publishedHeadSha || null));
-              rec.publishAttempts = 0;
-              delete rec.nextPublishAt;
-              publishPrUrl = rec.prUrl;
-              persistRec(st, cfg, ticket.id, rec, deps);
-            } else {
-              const pubCode = (pub && pub.code) || 'PR_PUBLISH_ERROR';
-              const pubReason = sanitizeOutboundText(String((pub && pub.reason) || ''), { maxChars: 200 }).text;
-              rec.publishAttempts = (Number.isInteger(rec.publishAttempts) ? rec.publishAttempts : 0) + 1;
-              rec.nextPublishAt = nowMs + Math.min(15 * 60 * 1000, 60 * 1000 * Math.pow(2, Math.min(10, rec.publishAttempts - 1)));
-              // (11/15) setResult：on 走 HTTP，off 原直连
-              const prFailPayload = makeResultPayload(ticket, product, lastReport.summary, {
-                prPublish: { ok: false, code: pubCode, reason: pubReason },
-                ...(rec.prUrl ? { pr: rec.prUrl } : {}),
-              });
-              if (taskW) await taskW.setResult(rec.taskId, prFailPayload, { request_id: nextTaskReqId('pr-publish-fail:result') });
-              else getTaskWriter().setResult(rec.taskId, prFailPayload, { env });
-              await emitStationAlert('pr_publish_failed', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'pr_publish_failed', reasonCode: pubCode, detail: pubReason }, 'pr-fail:' + ticket.id, { env, st, rec, nowMs }, deps);
-              rec.step = 'pr_publish_pending';
+          if (!branchMismatch) {
+            if (rec.nextPublishAt && nowMs < rec.nextPublishAt) {
               persistRec(st, cfg, ticket.id, rec, deps);
               return {
                 ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId,
-                stage: 'pr_publish_failed', code: pubCode, object_ref: product.objectRef, main_state: curState,
+                stage: 'pr_publish_backoff', code: 'PR_PUBLISH_BACKOFF', nextPublishAt: rec.nextPublishAt, object_ref: product.objectRef, main_state: curState,
               };
+            }
+
+            let reuseCachedPr = false;
+            if (rec.publishedHeadSha && rec.prUrl && nonEmpty(product.dir)) {
+              const hCur = runGitReadOnly(['rev-parse', 'HEAD'], product.dir);
+              if (hCur.ok && hCur.out && hCur.out === rec.publishedHeadSha) {
+                publishPrUrl = rec.prUrl;
+                reuseCachedPr = true;
+              }
+            }
+
+            if (!reuseCachedPr) {
+              const baseForPub = priorBaseHeadSha || (nonEmpty(deps.gateOpts?.baseHeadSha) ? deps.gateOpts.baseHeadSha : null);
+              let pub = null;
+              if (!baseForPub) {
+                pub = { ok: false, code: 'NO_TRUSTED_BASE', reason: '缺少可信 baseHeadSha，拒绝把当前 HEAD 当基线' };
+              } else {
+                try {
+                  const pubFn = deps.publishPullRequest || publishPullRequest;
+                  pub = await pubFn({
+                    dir: product.dir,
+                    repoName: rec.targetRepo,
+                    owner: env.STATION_GITHUB_OWNER || DEFAULT_GITHUB_OWNER,
+                    branchName: expectedBranch,
+                    baseSha: baseForPub,
+                    gate: hardGateOn && gateInfo ? gateInfo : { status: 'pass', scope: 'gate_off', checks: [] },
+                    summary: lastReport.summary,
+                    title: '[PR] ' + String(ticket.title || expectedBranch).slice(0, 80),
+                    ticketId: ticket.id,
+                    envLike: env,
+                    managedRoots: deps.gateOpts?.managedRoots || undefined,
+                    expectedHeadSha: rec.gateCheckedHeadSha,
+                  });
+                } catch (e) {
+                  pub = { ok: false, code: 'PR_PUBLISH_ERROR', reason: String(e?.message || e).slice(0, 200) };
+                }
+              }
+
+              if (pub && pub.ok && (pub.status === 'published' || nonEmpty(pub.prUrl))) {
+                const pubHeadOk = nonEmpty(pub.headSha) && /^[0-9a-f]{40}$/i.test(pub.headSha) && pub.headSha === rec.gateCheckedHeadSha;
+                if (!pubHeadOk) {
+                  rec.gateCheckedHeadSha = null;
+                  rec.lastCheckedReportKey = null;
+                  delete rec.lastGateVerdict;
+                  rec.prUrl = null;
+                  rec.publishedHeadSha = null;
+                  // (10/15) setResult：on 走 HTTP，off 原直连
+                  const prMismatchPayload = makeResultPayload(ticket, product, lastReport.summary, {
+                    prPublish: { ok: false, code: 'PUBLISH_HEAD_MISMATCH' },
+                  });
+                  if (taskW) await taskW.setResult(rec.taskId, prMismatchPayload, { request_id: nextTaskReqId('pr-head-mismatch:result') });
+                  else getTaskWriter().setResult(rec.taskId, prMismatchPayload, { env });
+                  await emitStationAlert('pr_publish_blocked', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'pr_publish_head_changed', reasonCode: 'PUBLISH_HEAD_MISMATCH', detail: 'publisher 返回的 headSha 与门禁钉死 HEAD 不一致或缺失，拒绝送审' }, 'pr-head-mismatch:' + ticket.id, { env, st, rec, nowMs: nowMs }, deps);
+                  persistRec(st, cfg, ticket.id, rec, deps);
+                  return {
+                    ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, stage: 'pr_publish_head_changed',
+                    code: 'PUBLISH_HEAD_MISMATCH', object_ref: product.objectRef, main_state: curState,
+                  };
+                }
+              }
+
+              if (pub && pub.ok && pub.status === 'no_changes') {
+                publishNoChanges = true;
+              } else if (pub && pub.ok && nonEmpty(pub.prUrl)) {
+                rec.prUrl = pub.prUrl;
+                rec.prNumber = pub.prNumber || null;
+                rec.publishedHeadSha = nonEmpty(pub.headSha) ? pub.headSha : (nonEmpty(product.dir) ? (runGitReadOnly(['rev-parse', 'HEAD'], product.dir).out || rec.publishedHeadSha || null) : (rec.publishedHeadSha || null));
+                rec.publishAttempts = 0;
+                delete rec.nextPublishAt;
+                publishPrUrl = rec.prUrl;
+                persistRec(st, cfg, ticket.id, rec, deps);
+              } else {
+                const pubCode = (pub && pub.code) || 'PR_PUBLISH_ERROR';
+                const pubReason = sanitizeOutboundText(String((pub && pub.reason) || ''), { maxChars: 200 }).text;
+                rec.publishAttempts = (Number.isInteger(rec.publishAttempts) ? rec.publishAttempts : 0) + 1;
+                rec.nextPublishAt = nowMs + Math.min(15 * 60 * 1000, 60 * 1000 * Math.pow(2, Math.min(10, rec.publishAttempts - 1)));
+                // (11/15) setResult：on 走 HTTP，off 原直连
+                const prFailPayload = makeResultPayload(ticket, product, lastReport.summary, {
+                  prPublish: { ok: false, code: pubCode, reason: pubReason },
+                  ...(rec.prUrl ? { pr: rec.prUrl } : {}),
+                });
+                if (taskW) await taskW.setResult(rec.taskId, prFailPayload, { request_id: nextTaskReqId('pr-publish-fail:result') });
+                else getTaskWriter().setResult(rec.taskId, prFailPayload, { env });
+                await emitStationAlert('pr_publish_failed', { ticketId: ticket.id, repo: rec.targetRepo || 'unknown', stage: 'pr_publish_failed', reasonCode: pubCode, detail: pubReason }, 'pr-fail:' + ticket.id, { env, st, rec, nowMs }, deps);
+                rec.step = 'pr_publish_pending';
+                persistRec(st, cfg, ticket.id, rec, deps);
+                return {
+                  ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId,
+                  stage: 'pr_publish_failed', code: pubCode, object_ref: product.objectRef, main_state: curState,
+                };
+              }
             }
           }
         }
