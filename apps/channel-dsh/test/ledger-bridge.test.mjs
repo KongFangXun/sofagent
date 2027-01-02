@@ -1488,6 +1488,11 @@ function makePrBridgeGit(prefix, branch = 'bot/worker-a') {
 
   const dir = path.join(root, 'work');
   execFileSync('git', ['clone', '-q', bare, dir]);
+  // PR 模式前置后门禁仓名以 git 探测（remote.origin.url 尾段）为准：生产 prepareWorkspace 建的是裸镜像
+  // worktree（无 origin），clone 会留下 origin=…/origin.git 被探测成 'origin' 而误伤 repo 规则，故移除以同形。
+  // Mirror worktrees carry no origin; strip the clone's origin so repo-rule matching relies on
+  // the ticket repoName exactly like production.
+  execFileSync('git', ['remote', 'remove', 'origin'], { cwd: dir });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
   execFileSync('git', ['checkout', '-q', '-b', branch], { cwd: dir });

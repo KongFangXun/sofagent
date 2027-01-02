@@ -292,6 +292,25 @@ function detectRepoName(realDir) {
   return tail.replace(/\.git$/iu, '') || null;
 }
 
+/**
+ * 门禁仓名判据（PR 模式前置 / 2026-01-01 事故修复）
+ * Gate repo-name resolution.
+ *
+ * 调用方传入的 repoName 来自票面 targetRepo（无标签票默认 sofagent），只是「意图」；
+ * 工作区真实 git 探测名（remote.origin.url 尾段）才是「事实」。
+ * - git 探测到仓名（含六仓之外的 DSH-SuperAgent 等 fork 仓）→ 一律以事实为准，绝不冒充票面默认的 sofagent；
+ *   profile.rules[].repo 已由 loadGateProfiles 限定为小写仓名，非六仓探测名自然不命中任何 repo 规则。
+ * - git 探测不到（裸镜像 worktree 无 origin）→ 回落票面 repoName（既有行为保持）。
+ * The caller's repoName is only intent (untagged tickets default to sofagent); the git-detected
+ * name is the fact and always wins when present (a DSH fork worktree detected as DSH-SuperAgent
+ * must never be treated as sofagent). Only when nothing is detected do we fall back to repoName.
+ */
+function resolveDetectedRepo(optsRepoName, gitDetected) {
+  const hinted = nonEmpty(optsRepoName) ? optsRepoName.trim() : null;
+  const detected = nonEmpty(gitDetected) ? String(gitDetected).trim() : null;
+  return detected || hinted;
+}
+
 function defaultLocalGitRunner(args, cwd, extraEnv = {}, timeoutMs = 15000, encoding) {
   const asBuffer = encoding === 'buffer';
   const r = spawnSync('git', [...GIT_SAFE_SPAWN_PREFIX, ...args], {
@@ -355,7 +374,8 @@ export function decideCodeGate(objectType, ticket, dir, profiles, gateCtx = {}) 
   const realDir = safeRealpath(dir);
   if (!realDir || !fs.statSync(realDir).isDirectory()) return { run: false, reason: 'execution.directory 不存在或不是目录，免代码测试门禁' };
   if (!isInsideAny(realDir, profiles.managedRoots)) return { run: false, reason: '目录不在受管代码仓范围内，免代码测试门禁' };
-  const detectedRepo = nonEmpty(gateCtx.repoName) ? gateCtx.repoName.trim() : detectRepoName(realDir);
+  // 仓名判据：git 探测名 ∈ SOFA_REPOS 优先，否则回落 gateCtx.repoName（见 resolveDetectedRepo）
+  const detectedRepo = resolveDetectedRepo(gateCtx.repoName, detectRepoName(realDir));
   const matchedRule = (profiles.rules || []).find((r) => ruleMatches(r, realDir, objectType, ticket, detectedRepo));
   if (matchedRule) return { run: true, matchedRule, reason: `命中门禁规则 ${matchedRule.name || '(未命名规则)'}` };
   const inside = runGitReadOnly(['rev-parse', '--is-inside-work-tree'], realDir);
@@ -803,7 +823,8 @@ export function runHardGate(objectType, ticket, dir, opts = {}) {
     const realDir = nonEmpty(dir) ? safeRealpath(dir) : null;
     const dirOk = Boolean(realDir && fs.existsSync(realDir) && fs.statSync(realDir).isDirectory());
     const gitRunner = typeof opts.gitRunner === 'function' ? opts.gitRunner : defaultLocalGitRunner;
-    const detectedRepo = nonEmpty(opts.repoName) ? opts.repoName.trim() : (realDir ? detectRepoName(realDir) : null);
+    // 仓名判据：git 探测名 ∈ SOFA_REPOS 优先，否则回落 opts.repoName（见 resolveDetectedRepo）
+    const detectedRepo = resolveDetectedRepo(opts.repoName, realDir ? detectRepoName(realDir) : null);
     const gateCtx = {
       baseHeadSha: baseSha,
       baseHeadTrusted: baseSha ? opts.baseHeadTrusted !== false : false,

@@ -557,7 +557,7 @@ test('R2-8 纯文档收紧_run.txt走代码测试_文本假png非docOnly_真PNG�
   }
 });
 
-test('R2-10 无代码命令早退沿用L0原因码_git-diff-check去重只跑一次_仅repo规则与opts.repoName优先', () => {
+test('R2-10 无代码命令早退沿用L0原因码_git-diff-check去重只跑一次_仅repo规则与git探测名优先', () => {
   // 1) 无测试命令且 L0 自包含失败（SCOPE_OUT）→ 早退 reason_code 用 SCOPE_OUT 而非 TESTS_FAIL
   {
     const fx = initGitRepo('r2-l0rc-');
@@ -602,7 +602,12 @@ test('R2-10 无代码命令早退沿用L0原因码_git-diff-check去重只跑一
     assert.equal(g.checks.filter((c) => c.name === 'git-diff-check').length, 1);
   }
 
-  // 3) opts.repoName 优先于 worker 可改的 remote.origin.url 匹配仅 repo 规则
+  // 3) PR 模式前置（2026-01-01 事故修复）后契约反转：git 探测名（remote.origin.url 尾段）是事实，
+  //    优先于票面 opts.repoName；非六仓探测名（evil-other-repo / DSH-SuperAgent）绝不冒充 sofagent 命中 repo 规则，
+  //    而是回落默认 npm test。repo 规则只决定跑哪组测试命令，不扩权；L0/密钥/自包含扫描对两路径一视同仁。
+  //    Contract flipped: the git-detected name is the fact and outranks opts.repoName. A non-SOFA
+  //    origin (evil-other-repo) no longer borrows the ticket's "sofagent" to match a repo rule; it
+  //    falls back to the default npm test. Repo rules only pick test commands, never privileges.
   {
     const fx = makeNodePkgRepo('r2-reponame-');
     git(fx.dir, ['remote', 'add', 'origin', 'https://github.com/KongFangXun/evil-other-repo.git']);
@@ -613,7 +618,9 @@ test('R2-10 无代码命令早退沿用L0原因码_git-diff-check去重只跑一
       spawnImpl: () => ({ status: 0, stdout: 'ok', stderr: '' }),
     });
     assert.equal(g.status, 'pass', JSON.stringify(g));
-    assert.equal(g.checks[0].name, 'only-repo-main#1');
+    assert.equal(g.mappingMode, 'default_full', JSON.stringify(g));
+    assert.equal(g.checks[0].name, 'npm-test', JSON.stringify(g));
+    assert.ok(!g.checks.some((c) => String(c.name).startsWith('only-repo-main')), JSON.stringify(g.checks));
   }
 });
 
