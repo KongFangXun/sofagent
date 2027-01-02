@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sanitizeOutboundText } from './outbound-guard.mjs';
 import { validateBranchName } from './workspace-git.mjs';
 
-export const DEFAULT_CONFIG_PATH = '/opt/station/gh-guard.json';
+export const DEFAULT_CONFIG_PATH = '/etc/sofagent/gh-guard.json';
 const WRAPPER_SELF = fileURLToPath(import.meta.url);
 
 const REPO_FULL_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;

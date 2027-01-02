@@ -1,0 +1,12 @@
+每日 fresh-eyes review（每天 03:00 自动开单，单轮上限，严禁自循环）
+
+范围：SOFA 六仓全量扫一遍：sofagent / sofagent-s1a / sofagent-seal / sofagent-s1m / sofagent-ratchet / sofagent-fdeing。
+
+流程（严格按此执行，一轮即止）：
+1. fresh-eyes 审查：新开一个 subagent 子上下文（不带任何改动理由、不带作者辩护），审查六仓当前状态，输出问题单，按 致命 / 重要 / 建议 三级，每条给 文件:行 与证据；只报有证据的问题。
+2. 施工：把 致命 + 重要 + 建议 三级问题全部修复（不限条数，改不动的如实写原因）；改完按仓运行门禁（npm test / check-docs / check-ontology 等）。
+3. 复核：再新开一个 fresh-eyes 子上下文，只复核本次 diff，给 PASS 或 FAIL；FAIL 就停，不要再来一轮，如实列出未闭环项。
+4. 汇总报告：审了什么、发现几条、修了几条、门禁读数、剩余未闭环（汇总后必须先完成第 5 步留存与推送，再调用 orchestrator_report 汇报摘要）。
+5. 留存与推送（必须排在 orchestrator_report 之前执行）：先执行 `python3 /opt/sofagent/apps/channel-dsh/station/deploy/daily-report-save.py <<'EOF' … EOF`，把最终汇总通过 stdin 传入（正文格式 ≤1800 字：第一行「标题：…」（≤40 字），第二行「摘要：…」（≤60 字），再正文；脚本自动加「日报时间」首行，写 `/var/lib/sofagent/daily-reports/<YYYY-MM-DD-HHMM>.txt` 归档并覆盖 `/var/lib/sofagent/daily-reports/last-daily-report.txt`）；然后无论结果 PASS / FAIL / blocked 都执行 `bash /opt/sofagent/apps/channel-dsh/station/deploy/daily-report-push.sh` 把日报推到飞书群。完成本步骤后再调用 orchestrator_report 汇报摘要。
+
+硬上限（超限即停）：每天仅 1 票（request_id=daily-fresh-eyes-YYYY-MM-DD）；最多 2 次审查上下文 + 1 次施工上下文；复核 1 次封顶；不做第二轮；不跑 R1 红队；不自行 push/merge/打 tag（本票分支 bot/<name> 由桥在门禁 pass 后推送并开 PR，合并由人审）、不代签（签字只走审批卡）、不切换/重命名分支、orchestrator_report 前 git status 必须干净（未提交改动会被 DIRTY_WORKTREE 拒推）。

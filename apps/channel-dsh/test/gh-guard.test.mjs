@@ -278,9 +278,9 @@ test('runGuardedGh_真实spawn假gh脚本_stdin与argv透传与CLI默认配置fa
   assert.equal(rBad.status, 64);
   assert.equal(fs.existsSync(outFile), false);
 
-  // CLI 入口硬编码 /opt/station/gh-guard.json（本机不存在），调用方 env 传配置路径也必须被忽略
+  // CLI 入口硬编码 /etc/sofagent/gh-guard.json（本机不存在），调用方 env 传配置路径也必须被忽略
   const wrapperFile = fileURLToPath(new URL('../station/gh-guard.mjs', import.meta.url));
-  assert.equal(DEFAULT_CONFIG_PATH, '/opt/station/gh-guard.json');
+  assert.equal(DEFAULT_CONFIG_PATH, '/etc/sofagent/gh-guard.json');
   const env = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: dir, GH_GUARD_CONFIG: cfgPath, GH_GUARD_REAL_GH: fakeScript };
   const c1 = spawnSync(process.execPath, [wrapperFile, 'api', 'user'], { encoding: 'utf8', env });
   assert.equal(c1.status, 64);

@@ -497,25 +497,7 @@ WantedBy=multi-user.target
 EOF
 
 # 5. 巡检守卫脚本与 timer（尊重 manually-stopped marker）
-emit "${STATION_DIR}/dsh-superagent-guard.sh" <<EOF
-#!/usr/bin/env bash
-set -u
-PROFILE="\${1:-${PROFILE}}"
-UNIT="dsh-superagent.service"
-MARKER="${DSH_CONTROL_DIR}/\${PROFILE}/manually-stopped"
-if [ -e "\${MARKER}" ]; then
-  echo "{\\"manually_stopped\\":true,\\"unit\\":\\"\${UNIT}\\",\\"action\\":\\"none\\"}"
-  exit 0
-fi
-active=\$(systemctl is-active "\${UNIT}" 2>/dev/null || true)
-if [ "\${active}" != "active" ]; then
-  echo "{\\"active\\":\\"\${active}\\",\\"action\\":\\"restart\\"}"
-  systemctl start "\${UNIT}"
-  exit 0
-fi
-echo "{\\"active\\":\\"\${active}\\",\\"action\\":\\"none\\"}"
-EOF
-if [ "${DRY_RUN}" = 1 ]; then plan "chmod +x ${STATION_DIR}/dsh-superagent-guard.sh"; else chmod +x "${STATION_DIR}/dsh-superagent-guard.sh"; fi
+# 守卫脚本单一真源为仓内 deploy/dsh-superagent-guard.sh，不再内嵌 heredoc 落 STATION_DIR；unit ExecStart 直接指仓路径。
 if [ -f "${SCRIPT_DIR}/acceptance.sh" ]; then
   emit "${STATION_DIR}/acceptance.sh" < "${SCRIPT_DIR}/acceptance.sh"
   if [ "${DRY_RUN}" = 1 ]; then plan "chmod +x ${STATION_DIR}/acceptance.sh"; else chmod +x "${STATION_DIR}/acceptance.sh"; fi
@@ -528,7 +510,7 @@ After=dsh-superagent.service
 
 [Service]
 Type=oneshot
-ExecStart=${STATION_DIR}/dsh-superagent-guard.sh ${PROFILE}
+ExecStart=${SOFAGENT_ROOT}/apps/channel-dsh/station/deploy/dsh-superagent-guard.sh ${PROFILE}
 EOF
 
 emit "${SYSTEMD_DIR}/dsh-superagent-guard.timer" <<EOF
@@ -574,7 +556,7 @@ if [ "${DRY_RUN}" = 0 ]; then
     "${SOFAGENT_ROOT}/apps/cli/main.mjs" \
     "${SOFAGENT_ROOT}/apps/channel-dsh/src/ledger-bridge.mjs" \
     "${SOFAGENT_ROOT}/apps/channel-dsh/src/forward.mjs" \
-    "${STATION_DIR}/dsh-superagent-guard.sh"; do
+    "${SOFAGENT_ROOT}/apps/channel-dsh/station/deploy/dsh-superagent-guard.sh"; do
     if [ ! -f "${entry}" ]; then
       say "ERROR: unit ExecStart 引用的本地入口脚本不存在: ${entry}（请先部署对应代码或确认 SOFAGENT_ROOT）" >&2
       exit 1

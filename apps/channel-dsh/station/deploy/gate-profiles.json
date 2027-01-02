@@ -1,0 +1,103 @@
+{
+  "timeoutMs": 120000,
+  "checkOntologyBin": "/opt/station-mirror/sofagent-fdeing/tools/check-ontology.mjs",
+  "rules": [
+    {
+      "name": "sofagent-core-v2",
+      "repo": "sofagent",
+      "match": [
+        "/opt/sofagent",
+        "/opt/station-mirror/sofagent",
+        "/root/src/work"
+      ],
+      "commands": [
+        [
+          "node",
+          "apps/channel-dsh/test/reject-assets.test.mjs"
+        ],
+        [
+          "node",
+          "apps/channel-dsh/test/forward.test.mjs"
+        ]
+      ]
+    },
+    {
+      "name": "s1a-core-v2",
+      "repo": "sofagent-s1a",
+      "commands": [
+        [
+          "node",
+          "tools/egress-gate.test.js"
+        ],
+        [
+          "node",
+          "tools/egress-gate-quota-ledger.test.js"
+        ]
+      ]
+    },
+    {
+      "name": "seal-core-v2",
+      "repo": "sofagent-seal",
+      "commands": [
+        [
+          "node",
+          "--test",
+          "test/anchor-classify.test.ts"
+        ]
+      ]
+    },
+    {
+      "name": "ratchet-core-v2",
+      "repo": "sofagent-ratchet",
+      "commands": [
+        [
+          "node",
+          "tools/check-assert.mjs",
+          "--selftest"
+        ],
+        [
+          "node",
+          "tools/check-terms.mjs",
+          "--selftest"
+        ]
+      ]
+    },
+    {
+      "name": "fdeing-core-v2",
+      "repo": "sofagent-fdeing",
+      "commands": [
+        [
+          "node",
+          "tools/check-events.mjs",
+          "--selftest"
+        ],
+        [
+          "node",
+          "tools/check-ontology.mjs",
+          "--selftest"
+        ]
+      ]
+    },
+    {
+      "name": "s1m-core-v2",
+      "repo": "sofagent-s1m",
+      "commands": [
+        [
+          "python3",
+          "tools/capacity-calc.py",
+          "--selftest"
+        ],
+        [
+          "python3",
+          "tools/dedup-check.py",
+          "--selftest"
+        ],
+        [
+          "python3",
+          "tools/dist-check.py",
+          "--selftest"
+        ]
+      ]
+    }
+  ]
+}

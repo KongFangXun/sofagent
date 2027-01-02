@@ -74,7 +74,7 @@ const ENV_MAP = [
   ['s1aDb', ['S1A_DB_PATH'], '/var/lib/sofagent/s1a/s1a.db'],
   ['s1aCriteriaDir', ['S1A_CRITERIA_DIR'], '/var/lib/sofagent/s1a/criteria'],
   ['egressGateDir', ['EGRESS_GATE_DIR'], '/etc/sofagent/gate'],
-  ['versionFile', ['VERSION_FILE'], '/opt/station/VERSION'],
+  ['versionFile', ['VERSION_FILE'], '/var/lib/sofagent/station/VERSION'],
   ['acceptanceLogFile', ['ACCEPTANCE_LOG_FILE'], '/var/log/station/acceptance-latest.log'],
   ['sealTrailFile', ['SEAL_TRAIL_FILE'], '/opt/sofagent/.seal/trail.jsonl'],
   ['stationBridgeState', ['STATION_BRIDGE_STATE'], '/var/lib/sofagent/station-bridge/state.json'],
