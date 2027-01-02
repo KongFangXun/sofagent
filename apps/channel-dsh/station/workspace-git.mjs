@@ -321,7 +321,7 @@ const CLEANUP_GIT_ENV = Object.freeze({
 });
 
 /**
- * 票结后清理 DSH worktree（DECISIONS 0232 §一：20 个 worktree 票 ended 后无清理逻辑）。
+ * 票结后清理 DSH worktree（所有者裁定 2027-01-01：20 个 worktree 票 ended 后无清理逻辑，须清）。
  * Post-ticket cleanup of DSH worktrees under `workRoot`, named `<skill>-<ticketId 前 12 位>`.
  *
  * 设计要点 / Design:

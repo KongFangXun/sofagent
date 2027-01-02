@@ -308,7 +308,7 @@ test('R3 isLocalConfigKeyAllowed 放行 tagopt 与 branch vscode-merge-base 且�
 });
 
 /**
- * cleanupEndedWorktree（DECISIONS 0232 §一）：票结后清 DSH worktree + agent/<name> 分支（目录+分支一起清）。
+ * cleanupEndedWorktree（所有者裁定 2027-01-01）：票结后清 DSH worktree + agent/<name> 分支（目录+分支一起清）。
  * 用真实 bare 仓 + 真实 worktree 测，不 mock git。
  * 夹具：bare 主仓 + 主 worktree（main）+ 一个 DSH 风格 `<skill>-<ticket12>` worktree（分支 `agent/<name>`）。
  * 顺序：merge-base 门禁（只读）→ worktree remove → branch -d；五态：
