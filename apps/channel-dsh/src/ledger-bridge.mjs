@@ -3215,16 +3215,42 @@ export async function syncAll(cfg = DEFAULTS, opts = {}) {
   return out;
 }
 
+/**
+ * CLI 旗标解析：`--daemon` / `--once` 无值（布尔）；`--dsh-db` / `--state` / `--console-db` 带值；未知旗标、旗标缺值 → 抛（CLI 入口退 2 用法错）。
+ * 此前把 argv 当「步进 2」的键值对遍历：`--daemon --state /x` 里 `--daemon` 把 `--state` 当成自己的值吞掉，
+ * `--state /x` 整对丢失，statePath 静默回落缺省位（游标错位触发 cursorLost 路径）。
+ * `--once` 为 README 既有的单轮自检写法（不带 --daemon 本就单轮），显式收下、不视为未知旗标。
+ */
+export function parseCliArgs(argv) {
+  const optOverrides = {};
+  const KEY = { '--dsh-db': 'dshDb', '--state': 'statePath', '--console-db': 'consoleDb' };
+  let daemon = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--daemon') { daemon = true; continue; }
+    if (a === '--once') { continue; }
+    if (Object.hasOwn(KEY, a)) {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) throw new Error(`旗标 ${a} 缺值`);
+      optOverrides[KEY[a]] = v;
+      i += 1;
+      continue;
+    }
+    throw new Error(`未知旗标：${a}`);
+  }
+  return { opt: { ...DEFAULTS, ...optOverrides }, daemon };
+}
+
 // CLI 入口：--once 跑一轮退出；--daemon 常驻轮询（systemd 用）；--dsh-db / --state / --console-db 可覆盖
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const args = process.argv.slice(2);
-  const opt = { ...DEFAULTS };
-  for (let i = 0; i < args.length; i += 2) {
-    const k = args[i]; const v = args[i + 1];
-    if (k === '--dsh-db') opt.dshDb = v;
-    if (k === '--state') opt.statePath = v;
-    if (k === '--console-db') opt.consoleDb = v;
+  let parsed;
+  try {
+    parsed = parseCliArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(`用法错：${e?.message || e}\n用法：ledger-bridge.mjs [--daemon | --once] [--dsh-db <path>] [--state <path>] [--console-db <path>]`);
+    process.exit(2);
   }
+  const { opt, daemon } = parsed;
   // O-15 G-1：daemon/CLI 启动路径真实装配 `onBlocked`（blocked 草稿落读数/通知）；
   // env 缺 SOFAGENT_S1A_BIN 时适配器回 NOT_CONFIGURED，不抛、不阻断桥主流程。
   const bridgeDeps = { onBlocked: makeOnBlockedFromEnv(process.env) };
@@ -3232,7 +3258,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const r = (await pollRound({ opt, envLike: process.env, deps: bridgeDeps })).results;
     for (const x of r) { if (/_held$/.test(String(x.stage || ''))) continue; process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), ...x }) + '\n'); }
   };
-  if (args.includes('--daemon')) {
+  if (daemon) {
     const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), event: 'daemon_start', poll_ms: opt.pollMs }) + '\n');
     for (;;) {

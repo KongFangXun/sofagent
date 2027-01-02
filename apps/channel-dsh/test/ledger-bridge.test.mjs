@@ -544,6 +544,7 @@ import { fileURLToPath } from 'node:url';
 import {
   resolveObjectType, shouldRunCodeGate, runHardGate, summaryWithGate,
   isOfficialRetryable, GATE_PROFILES, buildChildEnv, validateProfileCommand, callDshRetry,
+  parseCliArgs, DEFAULTS,
 } from '../src/ledger-bridge.mjs';
 import http from 'node:http';
 import { loadOntology } from '../../bridge/src/ontology.mjs';
@@ -2324,4 +2325,28 @@ test('syncTicket 硬门禁 blocked 终态：同报告但 HEAD 变化（人工补
     assert.equal(r4.stage, 'gate_blocked_held', JSON.stringify(r4));
     assert.equal(gateCalls, 2);
   } finally { e.main.close(); gateAllow = true; }
+});
+
+// ── CLI 旗标解析：`--daemon` 无值不得吞掉紧随其后的键值对；未知旗标 / 缺值须抛（入口退 2） ──
+test('parseCliArgs: --daemon 后紧跟 --state /x 不丢对，statePath 取 /x', () => {
+  const r = parseCliArgs(['--daemon', '--state', '/x']);
+  assert.equal(r.daemon, true);
+  assert.equal(r.opt.statePath, '/x');
+  assert.equal(r.opt.dshDb, DEFAULTS.dshDb, '未给的键保持缺省');
+});
+test('parseCliArgs: 布尔旗标位置无关，三键任意顺序各取其值', () => {
+  const r = parseCliArgs(['--state', '/a', '--daemon', '--dsh-db', '/b', '--console-db', '/c']);
+  assert.deepEqual({ daemon: r.daemon, statePath: r.opt.statePath, dshDb: r.opt.dshDb, consoleDb: r.opt.consoleDb },
+    { daemon: true, statePath: '/a', dshDb: '/b', consoleDb: '/c' });
+  const once = parseCliArgs([]);
+  assert.equal(once.daemon, false, '无 --daemon 即单轮');
+  assert.equal(once.opt.statePath, DEFAULTS.statePath);
+  const explicitOnce = parseCliArgs(['--once', '--state', '/a']);
+  assert.equal(explicitOnce.daemon, false, 'README 既有的 --once 单轮自检写法须被收下、不判未知旗标');
+  assert.equal(explicitOnce.opt.statePath, '/a');
+});
+test('parseCliArgs: 旗标缺值与未知旗标抛（CLI 入口按用法错退 2）', () => {
+  assert.throws(() => parseCliArgs(['--state']), /缺值/);
+  assert.throws(() => parseCliArgs(['--state', '--daemon']), /缺值/, '下一个旗标不是值');
+  assert.throws(() => parseCliArgs(['--daemon', '--unknown', 'x']), /未知旗标/);
 });

@@ -58,8 +58,8 @@
 检查：在对方仓根跑下面这条，期望无输出。
 
 ```sh
-diff <(awk '/^## 2\./,/^## 3\./{if(/^## 3\./)exit;print}' ../sofagent/AGENTS.md) \
-     <(awk '/^## 2\./,/^## 3\./{if(/^## 3\./)exit;print}' AGENTS.md)
+diff <(awk '/^## 2\./{f=1} f&&/^## 3\./{exit} f&&/^### /{exit} f' ../sofagent/AGENTS.md) \
+     <(awk '/^## 2\./{f=1} f&&/^## 3\./{exit} f&&/^### /{exit} f' AGENTS.md)
 ```
 
 两节行数都须大于 0——空对空的 diff 也返回 0，会把没写当成一致；仓未建时该检查不适用，不得记为通过。

@@ -8,7 +8,7 @@
 
 | 仓名 | 域词角色 | 包 scope | 制品名 | 版本轨道 | 域内实现 |
 |---|---|---|---|---|---|
-| `sofagent` | **产品主仓**（封装 + Console，兼门面；不占域词位） | — | — | `v1.0.0` 起 | 组织层八包（`apps/bridge` · `console` · `db` · `cli` · `channel` · `channel-feishu` · `deploy` · `mcp`）；判据与造料在子仓 |
+| `sofagent` | **产品主仓**（封装 + Console，兼门面；不占域词位） | — | — | `v1.0.0` 起 | 组织层十包（`apps/bridge` · `channel` · `channel-dsh` · `channel-feishu` · `console` · `db` · `cli` · `deploy` · `mcp` · `model-gateway`）；判据与造料在子仓 |
 | `sofagent-s1a` | **S1A**（产品本体） | — | — | `v1.0.0` 起 | 任务账本 + 触发面 + 门控层 + 出口三命令 |
 | `sofagent-seal` | **SEAL**（加数一） | — | — | `v1.0.0` 起 | 签章层：拦 + 记 |
 | `sofagent-s1m` | **S1M**（加数二） | `@sofagent-s1m/*` | `sofa-v1-jepa`（HF / ModelScope · 一代一族） | `v1.0.0` 起 + **制品代数独立轨道** | 判定件全生命周期（后训练产线 + 发布面） |
