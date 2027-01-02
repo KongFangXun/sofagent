@@ -112,7 +112,7 @@ const baseEntries = (base, orgToken, botToken, extra = {}) => [
   ['ONTOLOGY_PATH', localFile],
 ];
 
-test('1. 全过：mock /healthz 200 {ok:true}、meta 与本地同法 digest、双令牌 9 scope、其余 env 齐全 → exitCode 0，单行 JSON ok:true，十键全 ok，station_bridge_http.detail=0', async () => {
+test('1. 全过：mock /healthz 200 {ok:true}、meta 与本地同法 digest、双令牌 9 scope、其余 env 齐全 → exitCode 0，单行 JSON ok:true，十三键全 ok，station_bridge_http.detail=0', async () => {
   const mock = mockCenter({ metaBody });
   const base = await listenMock(mock);
   const orgToken = makeToken(ORG_SCOPES);
@@ -125,8 +125,9 @@ test('1. 全过：mock /healthz 200 {ok:true}、meta 与本地同法 digest、�
     assert.equal(r.lines.length, 1, 'stdout 须单行 JSON');
     assert.equal(r.parsed.ok, true);
     assert.deepEqual(Object.keys(r.parsed.checks).sort(), [
-      'center_healthz', 'center_ontology_meta', 'env_file', 'env_keys', 'local_ontology_meta',
-      'ontology_digest_match', 'station_bridge_http', 't3_bot_token', 't3_token', 'token_scopes',
+      'center_healthz', 'center_ontology_meta', 'domain_isolation', 'env_file', 'env_keys',
+      'instance_partition', 'local_ontology_meta', 'ontology_digest_match', 's1a_homes',
+      'station_bridge_http', 't3_bot_token', 't3_token', 'token_scopes',
     ].sort());
     for (const [k, c] of Object.entries(r.parsed.checks)) assert.equal(c.ok, true, `${k} 应过：${c.detail}`);
     assert.equal(r.parsed.checks.station_bridge_http.detail, '0');
@@ -338,11 +339,12 @@ test('11b. env 文件不可读 → 有效 env 为空（不回落 process.env）�
   }
 });
 
-test('11c. 顶层兜底十键形状：fallbackChecks(code) 恰为固定十键，每项 {ok:false, detail:code}，无 fallback 键', () => {
+test('11c. 顶层兜底十三键形状：fallbackChecks(code) 恰为固定十三键，每项 {ok:false, detail:code}，无 fallback 键', () => {
   const fb = fallbackChecks('INTERNAL');
   assert.deepEqual(Object.keys(fb).sort(), [
-    'center_healthz', 'center_ontology_meta', 'env_file', 'env_keys', 'local_ontology_meta',
-    'ontology_digest_match', 'station_bridge_http', 't3_bot_token', 't3_token', 'token_scopes',
+    'center_healthz', 'center_ontology_meta', 'domain_isolation', 'env_file', 'env_keys',
+    'instance_partition', 'local_ontology_meta', 'ontology_digest_match', 's1a_homes',
+    'station_bridge_http', 't3_bot_token', 't3_token', 'token_scopes',
   ].sort());
   for (const v of Object.values(fb)) {
     assert.equal(v.ok, false);
@@ -380,6 +382,105 @@ test('11e. 坏 URL（new URL 抛错）→ center_healthz.detail=CONSOLE_HTTP_UNA
   assert.equal(r.parsed.checks.center_healthz.detail, 'CONSOLE_HTTP_UNAVAILABLE');
 });
 
+// ── RP-30 多实例扩项三键（instance_partition / s1a_homes / domain_isolation）正/负例 ──
+const homeA = path.join(tmp, 'rp30-home-a');
+const homeB = path.join(tmp, 'rp30-home-b');
+fs.mkdirSync(homeA, { recursive: true });
+fs.mkdirSync(homeB, { recursive: true });
+const HOMES_A = JSON.stringify({ 'd-a': homeA });
+
+test('12. 多实例正例：合法实例标识 + 域已配 + 多 home 映射含本域且均为目录 → 三键全 ok，exitCode 0', async () => {
+  const mock = mockCenter({ metaBody });
+  const base = await listenMock(mock);
+  const orgToken = makeToken(ORG_SCOPES);
+  const botToken = makeToken(['handoff:write'], 'b1');
+  try {
+    const extra = { STATION_BRIDGE_INSTANCE: 'inst-a', STATION_DOMAIN: 'd-a', SOFAGENT_S1A_HOMES: HOMES_A };
+    const envFile = writeEnv([...baseEntries(base, orgToken, botToken, extra), ...Object.entries(extra)]);
+    const r = await runPre(envFile);
+    assert.equal(r.exitCode, 0, r.output);
+    for (const k of ['instance_partition', 's1a_homes', 'domain_isolation']) {
+      assert.equal(r.parsed.checks[k].ok, true, `${k} 应过：${r.parsed.checks[k].detail}`);
+    }
+  } finally { await stopMock(mock); }
+});
+
+test('13. instance_partition 负例：实例标识非法 / 缺 STATION_DOMAIN → not ok，detail 点名，不回显值', async () => {
+  const mock = mockCenter({ metaBody });
+  const base = await listenMock(mock);
+  const orgToken = makeToken(ORG_SCOPES);
+  const botToken = makeToken(['handoff:write'], 'b1');
+  try {
+    const badInst = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_BRIDGE_INSTANCE', 'bad/id'], ['STATION_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', HOMES_A],
+    ]));
+    const r1 = await runPre(badInst);
+    assert.equal(r1.exitCode, 3, r1.output);
+    assert.equal(r1.parsed.checks.instance_partition.ok, false);
+    assert.ok(r1.parsed.checks.instance_partition.detail.includes('实例标识非法'));
+    assert.ok(!r1.output.includes('bad/id'), '实例标识非法值不得回显');
+
+    const noDomain = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_BRIDGE_INSTANCE', 'inst-a'], ['SOFAGENT_S1A_HOMES', HOMES_A],
+    ]));
+    const r2 = await runPre(noDomain);
+    assert.equal(r2.exitCode, 3, r2.output);
+    assert.equal(r2.parsed.checks.instance_partition.ok, false);
+    assert.ok(r2.parsed.checks.instance_partition.detail.includes('STATION_DOMAIN'));
+  } finally { await stopMock(mock); }
+});
+
+test('14. s1a_homes 负例：坏 JSON 解析非法；映射 home 非目录 → not ok，detail 点名域，不含原值', async () => {
+  const mock = mockCenter({ metaBody });
+  const base = await listenMock(mock);
+  const orgToken = makeToken(ORG_SCOPES);
+  const botToken = makeToken(['handoff:write'], 'b1');
+  try {
+    const badJson = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', '{not-json'],
+    ]));
+    const r1 = await runPre(badJson);
+    assert.equal(r1.exitCode, 3, r1.output);
+    assert.equal(r1.parsed.checks.s1a_homes.ok, false);
+    assert.ok(r1.parsed.checks.s1a_homes.detail.includes('解析非法'));
+    assert.ok(!r1.output.includes('{not-json'), '非法 JSON 原值不得回显');
+
+    const nonDir = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_DOMAIN', 'd-a'],
+      ['SOFAGENT_S1A_HOMES', JSON.stringify({ 'd-a': path.join(tmp, 'rp30-no-such-dir') })],
+    ]));
+    const r2 = await runPre(nonDir);
+    assert.equal(r2.exitCode, 3, r2.output);
+    assert.equal(r2.parsed.checks.s1a_homes.ok, false);
+    assert.ok(r2.parsed.checks.s1a_homes.detail.includes('d-a'));
+    assert.ok(r2.parsed.checks.s1a_homes.detail.includes('非目录'));
+  } finally { await stopMock(mock); }
+});
+
+test('15. domain_isolation 负例：STATION_DOMAIN 已配但多 home 映射不含本域 → not ok；未配多 home 回落遗留 ok', async () => {
+  const mock = mockCenter({ metaBody });
+  const base = await listenMock(mock);
+  const orgToken = makeToken(ORG_SCOPES);
+  const botToken = makeToken(['handoff:write'], 'b1');
+  try {
+    const missing = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_BRIDGE_INSTANCE', 'inst-b'], ['STATION_DOMAIN', 'd-b'], ['SOFAGENT_S1A_HOMES', HOMES_A],
+    ]));
+    const r1 = await runPre(missing);
+    assert.equal(r1.exitCode, 3, r1.output);
+    assert.equal(r1.parsed.checks.domain_isolation.ok, false);
+    assert.ok(r1.parsed.checks.domain_isolation.detail.includes('无专属 home 映射'));
+    assert.ok(r1.parsed.checks.domain_isolation.detail.includes('d-b'));
+
+    const legacySingle = writeEnv(baseEntries(base, orgToken, botToken).concat([
+      ['STATION_DOMAIN', 'd-b'],
+    ]));
+    const r2 = await runPre(legacySingle);
+    assert.equal(r2.parsed.checks.domain_isolation.ok, true);
+    assert.ok(r2.parsed.checks.domain_isolation.detail.includes('legacy'));
+  } finally { await stopMock(mock); }
+});
+
 test('11. CLI 子进程离线冒烟：隔离到不存在的 env 文件、无中心、注入 t3 票与 secret → exitCode 3，env_file 未落宿主默认 /etc/sofagent/env，stdout 单行合法 JSON（不崩、不吐票值/secret）', () => {
   const smokeOrg = makeToken(ORG_SCOPES);
   const isolatedEnvFile = path.join(tmp, 'host-isolated-no-env.env');
@@ -395,7 +496,7 @@ test('11. CLI 子进程离线冒烟：隔离到不存在的 env 文件、无中�
   assert.equal(lines.length, 1);
   const parsed = JSON.parse(lines[0]);
   assert.equal(parsed.ok, false);
-  assert.equal(Object.keys(parsed.checks).length, 10);
+  assert.equal(Object.keys(parsed.checks).length, 13);
   assert.equal(parsed.checks.env_file.ok, false);
   assert.ok(parsed.checks.env_file.detail.includes(isolatedEnvFile), 'env_file.detail 指向隔离路径，未回落宿主默认 /etc/sofagent/env');
   assert.ok(!r.stdout.includes(SECRET_VALUE));

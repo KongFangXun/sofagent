@@ -10,10 +10,11 @@
 node apps/channel-dsh/station/http-on-preflight.mjs
 ```
 
-退出码 0 且十项全过才允许进入灰度；退出码 3 表示存在未过项，按 `checks` 逐项排查。预检十项键名：
+退出码 0 且十三项全过才允许进入灰度；退出码 3 表示存在未过项，按 `checks` 逐项排查。预检十三项键名：
 
 - `env_file`、`t3_token`、`t3_bot_token`、`token_scopes`、`station_bridge_http`
 - `env_keys`、`center_healthz`、`center_ontology_meta`、`local_ontology_meta`、`ontology_digest_match`
+- `instance_partition`、`s1a_homes`、`domain_isolation`（RP-30 多实例扩项，口径见第 7–12 节）
 
 前置条件：
 
@@ -42,7 +43,7 @@ org 票所需 scope 共 9 项：
 
 ## 3. 灰度步骤
 
-1. 预检十项全过（退出码 0）。
+1. 预检十三项全过（退出码 0）。
 2. 单实例开 on：人工签核后置 `STATION_BRIDGE_HTTP=1`，观察首个工单的交接、任务落账与回执。
 3. 单实例稳定后，再按同一步骤开第二实例；两实例连同一中心 Console、同一 ontology digest。
 
@@ -87,3 +88,71 @@ FEISHU_APP_ID=<飞书应用 ID>
 - off 不触发：零刷新、零票文件读写。
 - 轮询预刷（RP28-P6）：daemon 每轮轮询（及 `--once`）在同步前对 org、bot 两票各做一次临期检查（`warmupT3Tokens`）；bot 票无需 asBot 流量也会在剩余 <300s 时被预刷。
 - 预刷失败：每轮每票至多 1 行日志 `t3 预刷失败 kind=… code=…`（不含票值/路径/message）；轮询不中断、业务请求仍 fail-closed；off 零调用。
+
+## 7. 实例标识与状态隔离（RP-30）
+
+- 桥实例由 `STATION_BRIDGE_INSTANCE` 标识；合法字符集 / 长度正则单一真源在
+  `apps/bridge/src/instance-id.mjs` 的 `INSTANCE_ID_RE`（1–64 字符，`A-Z a-z 0-9 . _ -`），非法值 fail-closed，不拼路径。
+- 缺省空 = 遗留单实例模式：游标沿用共享缺省路径，行为与改前逐字一致；分区模式下
+  两实例各有独立游标路径（`/var/lib/sofagent/station-bridge/state.<instanceId>.json`），不共享在办游标。
+- 状态隔离：实例 ↔ 域一一对应（U-1）；非本域工单由桥侧跳过（`DOMAIN_NOT_MINE`，见第 11 节），不接走、不落账、不发卡。
+- `DOMAIN_NOT_MINE` 跳过语义只在分区模式（`STATION_BRIDGE_INSTANCE` 非空）生效；遗留模式不过滤。
+- 预检 `instance_partition`：未设/空 → 遗留 ok；已设则实例标识须合法且 `STATION_DOMAIN` 非空，任一不满足判未过（detail 点名哪一项，不回显值）。
+
+## 8. 多 home 配置（RP-30）
+
+- `SOFAGENT_S1A_HOMES` 为 JSON 串，形状 `{"<domain_id>": "<绝对路径>", ...}`，域 → s1a home 目录；
+  空映射（`{}` / 空 Map / `"{}"`）视为未配置，继续回落缺省 home。
+- 非法配置 fail-closed：坏 JSON / 非对象 / 数组 / 空值 / 非字符串 / 控制字符 / NUL / 非绝对路径 / 重复域键
+  一律抛错，不静默回落缺省 home（解析与校验见 `apps/console/src/s1a-homes.mjs` 的 `parseS1aHomes`）。
+- 回落链（未命中映射时按序取首个非空者）：cfg `s1aHome` → env `SOFAGENT_S1A_HOME` → env `S1A_HOME`
+  → 缺省 `/var/lib/sofagent/s1a`（`DEFAULT_S1A_HOME`）。
+- 路径归一：`path.posix.normalize` + 去尾斜杠（根 `/` 保留）；候选 home 由 `candidateHomes` 按域排序去重后追加缺省 home，去重归一值。
+- 预检 `s1a_homes`：未设/空/空映射 → 遗留单 home ok；已设则解析非法判未过（detail 记解析非法与错误类别，不含原值）；
+  解析成功后逐项 `fs.statSync(home).isDirectory()`，非目录或不可读判未过（detail 点名域）。
+- 预检 `domain_isolation`：`STATION_DOMAIN` 未设 → 单域遗留 ok；已设且多 home 已配时，映射必须含本域，否则判未过「本域无专属 home 映射」；未配多 home 按单 home 遗留 ok。
+
+## 9. 按域接入（RP-30）
+
+- identity 主键为 `(domain_id, im_source, im_userid)`（迁移 0010 重建；`apps/db/migrations/0010_identity_pk_domain.sql`）。
+  新库先跑迁移：`node apps/db/migrate.mjs --db <库>`。
+- 签发带域令牌（scoped 令牌同用 `issue-scoped … [--scope <comma>] [--domain <domain_id>]`）；命令：
+
+```bash
+node apps/bridge/src/identity.mjs issue --db <库> \
+  --source <feishu|wecom|dingtalk|manual> --userid <id> \
+  --domain <domain_id>
+```
+- 跨域同账号例外（OD-04 已知限制）：多域同账号的飞书回调事件不带域，解析到多条同账号身份时 fail-closed 置空，不挑第一条；本批不做回调域透传。
+- submit `to.orgs` 域内校验：提交去向的 org 必须在本域且在册；他域或不存在同形 `DOWNSTREAM_NOT_FOUND`，不泄露 org 在别域存在。
+- 任务落库按工单归属域解析到对应 home（见第 8 节）；跨域读/写他域任务同形 404 `NOT_FOUND`，不凭 403/404 差异探测存在性。
+
+## 10. 幂等键口径（RP-30 P2）
+
+- 桥侧任务写口幂等键：分区模式 `dsh:<instance>:<domain>:<ticketId>`；遗留模式（instanceId 空串）逐字保持 `dsh:<ticketId>`。
+- 封链 `request_id`：`seal:<idemKey>:<subject>:<sha256(detail 前 16 位)>`；同逻辑事件同键，重放不二次落链。
+- 通知 `request_id`：`notify:<approvalId>:<chatId|self>`（省略群聊按本人 `self`）。
+- 中心侧持久幂等表 `edge_idem`，主键 `(scope, request_id)`；scope 闭集：`seal_event` / `approval_notify`。
+- 占位在飞有效期 120s（`IDEM_IN_FLIGHT_TTL_MS`），过期回收后按首调执行一次；指纹（subject/verdict/taskId/detail 或 审批单/接收人/调用方）不一致
+  → 409 `STATE_CONFLICT`，`retryable:false`；在飞占位未过期 → 409 `STATE_CONFLICT`，`retryable:true`；
+  重放回首次结果并带 `replayed:true`。
+- 无 `request_id` 不查表、不写表，不承诺幂等；首调失败（异常或既有 `!ok`）删除占位，可重试。
+
+## 11. 跨域拒因排查表（症状 → code → 去处）
+
+| code | 含义 | 排查去处 |
+|---|---|---|
+| `DOMAIN_NOT_MINE` | 桥分区跳过：工单归属域非本实例域 | 核对工单域标记与 `STATION_BRIDGE_INSTANCE`/`STATION_DOMAIN` 对应实例（第 7 节） |
+| `IDENTITY_NOT_MAPPED` | 跨域 / 未登记 / 同账号歧义，身份解析不到本域行 | 查 identity 表本域行；多域同账号歧义按 OD-04 fail-closed（第 9 节） |
+| `DOMAIN_MISMATCH` | 令牌域集合不含对象域（含通知/板口跨域） | 核对令牌 claims 域与对象域；跨域令牌不可用 |
+| `DOWNSTREAM_NOT_FOUND` | `to.orgs` 不在本域或不在合法去向 | 查目标 org 是否本域在册；他 org 不泄露存在性（第 9 节） |
+| `NOT_FOUND` | 任务不在候选 home 或非本人；跨域读写同形 404 | 按域核对 home 映射与任务 owner（第 8 节） |
+| `ANCHOR_NOT_FOUND` | 审批 / 锚 / 收件人缺失（含无 feishu 映射） | 查 approval 行、会话锚 task_link、feishu identity 映射 |
+
+## 12. 回滚步骤（RP-30）
+
+1. 关多 home：移除 `SOFAGENT_S1A_HOMES`，回落单 home（cfg `s1aHome` → `SOFAGENT_S1A_HOME` → `S1A_HOME` → 缺省位）。
+2. 回滚 identity PK：执行 `apps/db/migrations/0010_identity_pk_domain.rollback.sql`（整表重建回旧 PK `(im_source, im_userid)`）；
+  前提：无跨域同 `(im_source, im_userid)` 重复行，否则撞旧 PK 整事务回滚。
+3. 回滚实例分区：清空 `STATION_BRIDGE_INSTANCE`（与 `STATION_DOMAIN`），回到遗留单实例游标口径。
+- 回滚后重跑预检，确认十三项口径与本体 digest 一致；不删库、不删既有数据。

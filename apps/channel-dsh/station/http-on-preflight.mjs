@@ -6,8 +6,8 @@
  * 无任何 POST/PUT/PATCH/DELETE。env 文件不可读、中心不可达、本地本体缺失均按对应项 fail-closed，
  * 不崩、不打印令牌/密钥/任何 env 值（digest 与 STATION_BRIDGE_HTTP 读数除外）。
  *
- * 输出：stdout 单行 JSON `{ ok, checks: { <10 键> } }`，每项 `{ ok, detail }`；
- * 退出码 0 = 十项全过，3 = 有未过。开 `STATION_BRIDGE_HTTP=1` 属 L1 人工签核，本脚本只读数不参与判定。
+ * 输出：stdout 单行 JSON `{ ok, checks: { <13 键> } }`，每项 `{ ok, detail }`；
+ * 退出码 0 = 十三项全过，3 = 有未过。开 `STATION_BRIDGE_HTTP=1` 属 L1 人工签核，本脚本只读数不参与判定。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 
 import { createConsoleHttpClient, assertLoopbackBase, ConsoleHttpError } from '../../channel-dsh/src/console-http-client.mjs';
 import { readOntologyMeta, ontologyMetaMatches, ONTOLOGY_DIGEST_ALG } from '../../console/src/ontology-meta.mjs';
+import { isValidInstanceId } from '../../bridge/src/instance-id.mjs';
+import { parseS1aHomes } from '../../console/src/s1a-homes.mjs';
 
 /** org 票所需 scope 闭集（9 项；board:read/board:write 属 RP-28 P2 引入的最终口径） */
 const REQUIRED_ORG_SCOPES = [
@@ -32,10 +34,11 @@ const REQUIRED_ORG_SCOPES = [
 const DEFAULT_ENV_FILE = '/etc/sofagent/env';
 const DEFAULT_ONTOLOGY_PATH = '/opt/sofagent/ontology/export.json';
 
-/** 固定十项 check 键名（兜底形状也必须保持这十键，不得另起 fallback 键） */
+/** 固定十三项 check 键名（兜底形状也必须保持这十三键，不得另起 fallback 键）；前 10 项为既有口径，后 3 项为 RP-30 多实例扩项 */
 const CHECK_KEYS = [
   'env_file', 't3_token', 't3_bot_token', 'token_scopes', 'station_bridge_http',
   'env_keys', 'center_healthz', 'center_ontology_meta', 'local_ontology_meta', 'ontology_digest_match',
+  'instance_partition', 's1a_homes', 'domain_isolation',
 ];
 
 /** 解析 env 文件（KEY=VALUE；忽略空行与 # 注释；值剥一层成对同引号）；不可读回 { readable:false, vars:{} } */
@@ -89,7 +92,7 @@ function nonEmpty(env, names) {
   return null;
 }
 
-/** 顶层异常兜底：固定十键 checks 形状（异常码填入每项 detail；不另起 fallback 键），供 CLI catch 与单测复用 */
+/** 顶层异常兜底：固定十三键 checks 形状（异常码填入每项 detail；不另起 fallback 键），供 CLI catch 与单测复用 */
 export function fallbackChecks(errorCode) {
   return Object.fromEntries(CHECK_KEYS.map((k) => [k, { ok: false, detail: errorCode }]));
 }
@@ -235,6 +238,78 @@ export async function runPreflight(opts = {}) {
     put('ontology_digest_match', matched ? { ok: true, detail: '一致' } : { ok: false, detail: '不一致' });
   }
 
+  // 11. instance_partition（RP-30 多实例）：STATION_BRIDGE_INSTANCE 未设/空 → 遗留单实例（detail 注明 legacy）；
+  //     设了 → 实例标识须合法（instance-id.mjs 正则单源）且 STATION_DOMAIN 非空；任一不满足 → not ok（点名哪一项，不回显值）。
+  const instRaw = effective.STATION_BRIDGE_INSTANCE;
+  const instValue = typeof instRaw === 'string' ? instRaw.trim() : '';
+  const domainRaw = effective.STATION_DOMAIN;
+  const domainValue = typeof domainRaw === 'string' ? domainRaw.trim() : '';
+  if (instValue === '') {
+    put('instance_partition', { ok: true, detail: 'legacy（未设 STATION_BRIDGE_INSTANCE，遗留单实例）' });
+  } else {
+    const badReasons = [];
+    if (!isValidInstanceId(instValue)) badReasons.push('实例标识非法（字符集/长度不符）');
+    if (domainValue === '') badReasons.push('STATION_DOMAIN 为空');
+    put('instance_partition', badReasons.length === 0
+      ? { ok: true, detail: '实例标识合法 · 域已配置' }
+      : { ok: false, detail: badReasons.join('；') });
+  }
+
+  // 12. s1a_homes（RP-30 多 home）：SOFAGENT_S1A_HOMES 未设/空/空映射 → 遗留单 home（ok）；
+  //     设了 → parseS1aHomes fail-closed 解析：抛错 → not ok（记「解析非法」+ 错误类别，不含原值）；
+  //     解析成功 → 逐项 statSync 须为目录（异常 → not ok，点名域）；全过 → ok。
+  const homesRaw = effective.SOFAGENT_S1A_HOMES;
+  const homesValue = typeof homesRaw === 'string' ? homesRaw.trim() : '';
+  if (homesValue === '') {
+    put('s1a_homes', { ok: true, detail: 'legacy（未设 SOFAGENT_S1A_HOMES，遗留单 home）' });
+  } else {
+    let homes;
+    try {
+      homes = parseS1aHomes(homesValue);
+    } catch (e) {
+      const category = String(e?.message || e).replace(/：.*$/, '');
+      put('s1a_homes', { ok: false, detail: `解析非法：${category}` });
+      homes = null;
+    }
+    if (homes) {
+      const nonDir = [];
+      for (const [domainId, home] of homes) {
+        let stat;
+        try {
+          stat = fs.statSync(home);
+        } catch {
+          nonDir.push(`${domainId}（不可读/不存在）`);
+          continue;
+        }
+        if (!stat.isDirectory()) nonDir.push(`${domainId}（非目录）`);
+      }
+      put('s1a_homes', nonDir.length === 0
+        ? { ok: true, detail: `${homes.size} 个域 home 均为目录` }
+        : { ok: false, detail: `home 非目录：${nonDir.join('；')}` });
+    }
+  }
+
+  // 13. domain_isolation（RP-30 按域隔离）：STATION_DOMAIN 未设 → 单域遗留（ok，detail 注明）；
+  //     设了 → 若 SOFAGENT_S1A_HOMES 设了，其映射必须含本域（不含 → not ok「本域无专属 home 映射」）；
+  //     未设多 home → 单 home 遗留（ok）。域名属配置键可回显，不回显 home 路径以外的值。
+  if (domainValue === '') {
+    put('domain_isolation', { ok: true, detail: 'legacy（未设 STATION_DOMAIN，单域遗留）' });
+  } else if (homesValue === '') {
+    put('domain_isolation', { ok: true, detail: 'legacy（单 home 遗留，未配多 home 映射）' });
+  } else {
+    let mapped = null;
+    try {
+      mapped = parseS1aHomes(homesValue);
+    } catch {
+      mapped = null;
+    }
+    if (mapped && mapped.has(domainValue)) {
+      put('domain_isolation', { ok: true, detail: `域 ${domainValue} 有专属 home 映射` });
+    } else {
+      put('domain_isolation', { ok: false, detail: `本域 ${domainValue} 无专属 home 映射` });
+    }
+  }
+
   const allOk = Object.values(checks).every((c) => c.ok === true);
   return { exitCode: allOk ? 0 : 3, output: JSON.stringify({ ok: allOk, checks }), checks };
 }
@@ -250,7 +325,7 @@ function invokedAsSelf() {
 if (invokedAsSelf()) {
   // 直接跑本文件才起 CLI；被 import（自检/测试）时只拿 runPreflight
   main().catch((e) => {
-    // 未预期异常：仍输出合法 JSON，退出码 3；兜底形状仍是固定十键 checks（各自 {ok:false, detail:异常码}），
+    // 未预期异常：仍输出合法 JSON，退出码 3；兜底形状仍是固定十三键 checks（各自 {ok:false, detail:异常码}），
     // 不另起 fallback 键；异常文本不进 stdout/stderr
     const code = e?.code || 'INTERNAL';
     process.stdout.write(JSON.stringify({ ok: false, checks: fallbackChecks(code) }) + '\n');
