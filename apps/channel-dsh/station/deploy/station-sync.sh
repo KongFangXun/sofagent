@@ -25,7 +25,7 @@ GATE_TIMEOUT="${STATION_SYNC_GATE_TIMEOUT:-300}"
 # 门禁命令：空格分隔，按数组跑，不走 shell 拼接
 GATE_CMD="${STATION_SYNC_GATE:-npm test}"
 # 受影响服务：重启这些（空格分隔）；显式设为空串则不重启（用 ${VAR-} 区分未设/空）
-RESTART_SERVICES="${STATION_SYNC_RESTART-sofagent-console station-ledger-bridge dsh-feishu-forward}"
+RESTART_SERVICES="${STATION_SYNC_RESTART-sofagent-console station-ledger-bridge dsh-feishu-forward sofagent-model-gateway}"
 # 告警 webhook（可选；为空只写日志）
 ALERT_URL="${STATION_SYNC_ALERT_URL:-}"
 

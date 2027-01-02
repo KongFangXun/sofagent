@@ -48,7 +48,7 @@ cat > "$DROPIN" <<EOF
 [Service]
 Environment="STATION_SYNC_REPO=$REPO"
 Environment="STATION_SYNC_GATE=$DEPLOY/sync-gate.sh"
-Environment="STATION_SYNC_RESTART=sofagent-console station-ledger-bridge dsh-feishu-forward"
+Environment="STATION_SYNC_RESTART=sofagent-console station-ledger-bridge dsh-feishu-forward sofagent-model-gateway"
 EOF
 chmod 644 "$DROPIN"
 
