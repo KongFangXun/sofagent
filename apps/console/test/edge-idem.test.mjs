@@ -10,6 +10,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rp30-edge-idem-')); const T0 
 
 // seal 桩（不入仓）：JS 正文 seal-stub.cjs + POSIX sh 启动器；failflag 存在时回 {ok:false,code:'SEAL_NACK'}（模拟副作用失败）。
 const sealLog = path.join(tmp, 'seal.log'); const failFlag = path.join(tmp, 'seal.failflag');
+const notifyFailFlag = path.join(tmp, 'notify.failflag');
 const sealStubJs = path.join(tmp, 'seal-stub.cjs');
 fs.writeFileSync(sealStubJs, `
 const fs=require('node:fs');
@@ -34,7 +35,7 @@ const feishuSrv = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
     const send = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (req.url.startsWith('/open-apis/auth/v3/tenant_access_token/internal')) return send({ code: 0, tenant_access_token: 't-mock-token' });
-    if (req.url.startsWith('/open-apis/im/v1/messages')) { msgCalls.push(JSON.parse(b)); feishuSeq += 1; return send({ code: 0, data: { message_id: 'om_mock_' + feishuSeq } }); }
+    if (req.url.startsWith('/open-apis/im/v1/messages')) { if (fs.existsSync(notifyFailFlag)) return send({ code: 1, msg: 'mock send fail' }); msgCalls.push(JSON.parse(b)); feishuSeq += 1; return send({ code: 0, data: { message_id: 'om_mock_' + feishuSeq } }); }
     if (req.url.startsWith('/open-apis/im/v1/chats/')) return send({ code: 0, data: { chat_mode: req.url.endsWith('/oc_okgroup') ? 'group' : 'p2p' } });
     res.writeHead(404); res.end('{}');
   });
@@ -210,4 +211,46 @@ test('无 request_id：不查不写 edge_idem，行为照旧（落链/发卡独�
   const plainNotify = await post(notifyPath('ap_000203_p3p3p3p3'), {}, notifyTok);
   assert.equal(plainNotify.status, 200, JSON.stringify(plainNotify.json));
   assert.equal(idemRows('approval_notify').length, notifyRowsBefore, '无 request_id 不写 notify 幂等行');
+});
+
+test('FIX-4: 过期在飞占位（≥120s 无 result_json）被回收，同 request_id 首调执行一次落链，重放回首次结果', async () => {
+  const rid = 'idem-seal-expired';
+  const body = sealBody({ request_id: rid });
+  const detail = body.detail;
+  const fp = crypto.createHash('sha256').update(`${body.subject}|${body.verdict}|${body.taskId}|${JSON.stringify(detail)}`).digest('hex');
+  db.prepare('INSERT INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run('seal_event', rid, fp, new Date(Date.now() - 121_000).toISOString());
+  const before = sealCount();
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.ok, true);
+  assert.equal(sealCount(), before + 1, '过期占位回收后首调执行一次落链');
+  const rows = idemRows('seal_event').filter((r) => r.request_id === rid);
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].result_json, '回收后首调已回写 result_json');
+  const again = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(again.json.replayed, true);
+  assert.equal(sealCount(), before + 1);
+});
+
+test('FIX-4: notify 发卡失败删除幂等坑（不 409 占坑），清除失败条件后同 request_id 重试成功', async () => {
+  const id = 'ap_fix4_000301';
+  db.prepare("INSERT INTO approval (approval_id, seq, domain_id, kind, target_kind, target_id, signer_org_id, requested_at, request_reason, outcome, decided_at, evidence_digest, version_before) VALUES (?,?,'d1','sign','task','01JTASK847219','u1',?,?,NULL,NULL,'sha256:z',?)")
+    .run(id, 301, T0, '待签', 901);
+  const rid = 'idem-notify-fail-release';
+  const before = msgCalls.length;
+  fs.writeFileSync(notifyFailFlag, '1');
+  try {
+    const first = await post(notifyPath(id), { request_id: rid }, notifyTok);
+    assert.notEqual(first.status, 409, JSON.stringify(first.json));
+    assert.equal(first.status, 500, JSON.stringify(first.json));
+    assert.equal(msgCalls.length, before, '失败分支消息未落发成功');
+    assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 0, '失败后幂等坑已释放，不得残留占位');
+  } finally {
+    fs.rmSync(notifyFailFlag, { force: true });
+  }
+  const second = await post(notifyPath(id), { request_id: rid }, notifyTok);
+  assert.equal(second.status, 200, JSON.stringify(second.json));
+  assert.equal(msgCalls.length, before + 1);
+  assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
 });

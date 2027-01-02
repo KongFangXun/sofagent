@@ -97,7 +97,7 @@ FEISHU_APP_ID=<飞书应用 ID>
   两实例各有独立游标路径（`/var/lib/sofagent/station-bridge/state.<instanceId>.json`），不共享在办游标。
 - 状态隔离：实例 ↔ 域一一对应（U-1）；非本域工单由桥侧跳过（`DOMAIN_NOT_MINE`，见第 11 节），不接走、不落账、不发卡。
 - `DOMAIN_NOT_MINE` 跳过语义只在分区模式（`STATION_BRIDGE_INSTANCE` 非空）生效；遗留模式不过滤。
-- 预检 `instance_partition`：未设/空 → 遗留 ok；已设则实例标识须合法且 `STATION_DOMAIN` 非空，任一不满足判未过（detail 点名哪一项，不回显值）。
+- 预检 `instance_partition`：未设/空 → 遗留 ok；已设则实例标识须合法且 `STATION_BRIDGE_DOMAIN` 非空，任一不满足判未过（detail 点名哪一项，不回显值）。
 
 ## 8. 多 home 配置（RP-30）
 
@@ -110,7 +110,7 @@ FEISHU_APP_ID=<飞书应用 ID>
 - 路径归一：`path.posix.normalize` + 去尾斜杠（根 `/` 保留）；候选 home 由 `candidateHomes` 按域排序去重后追加缺省 home，去重归一值。
 - 预检 `s1a_homes`：未设/空/空映射 → 遗留单 home ok；已设则解析非法判未过（detail 记解析非法与错误类别，不含原值）；
   解析成功后逐项 `fs.statSync(home).isDirectory()`，非目录或不可读判未过（detail 点名域）。
-- 预检 `domain_isolation`：`STATION_DOMAIN` 未设 → 单域遗留 ok；已设且多 home 已配时，映射必须含本域，否则判未过「本域无专属 home 映射」；未配多 home 按单 home 遗留 ok。
+- 预检 `domain_isolation`：`STATION_BRIDGE_DOMAIN` 未设 → 单域遗留 ok；已配多 home 须含本域，否则判未过「本域无专属 home 映射」；未配多 home 按遗留 ok。
 
 ## 9. 按域接入（RP-30）
 
@@ -142,7 +142,7 @@ node apps/bridge/src/identity.mjs issue --db <库> \
 
 | code | 含义 | 排查去处 |
 |---|---|---|
-| `DOMAIN_NOT_MINE` | 桥分区跳过：工单归属域非本实例域 | 核对工单域标记与 `STATION_BRIDGE_INSTANCE`/`STATION_DOMAIN` 对应实例（第 7 节） |
+| `DOMAIN_NOT_MINE` | 桥分区跳过：工单归属域非本实例域 | 核对工单域标记与 `STATION_BRIDGE_INSTANCE`/`STATION_BRIDGE_DOMAIN` 对应实例（第 7 节） |
 | `IDENTITY_NOT_MAPPED` | 跨域 / 未登记 / 同账号歧义，身份解析不到本域行 | 查 identity 表本域行；多域同账号歧义按 OD-04 fail-closed（第 9 节） |
 | `DOMAIN_MISMATCH` | 令牌域集合不含对象域（含通知/板口跨域） | 核对令牌 claims 域与对象域；跨域令牌不可用 |
 | `DOWNSTREAM_NOT_FOUND` | `to.orgs` 不在本域或不在合法去向 | 查目标 org 是否本域在册；他 org 不泄露存在性（第 9 节） |
@@ -154,5 +154,5 @@ node apps/bridge/src/identity.mjs issue --db <库> \
 1. 关多 home：移除 `SOFAGENT_S1A_HOMES`，回落单 home（cfg `s1aHome` → `SOFAGENT_S1A_HOME` → `S1A_HOME` → 缺省位）。
 2. 回滚 identity PK：执行 `apps/db/migrations/0010_identity_pk_domain.rollback.sql`（整表重建回旧 PK `(im_source, im_userid)`）；
   前提：无跨域同 `(im_source, im_userid)` 重复行，否则撞旧 PK 整事务回滚。
-3. 回滚实例分区：清空 `STATION_BRIDGE_INSTANCE`（与 `STATION_DOMAIN`），回到遗留单实例游标口径。
+3. 回滚实例分区：清空 `STATION_BRIDGE_INSTANCE`（与 `STATION_BRIDGE_DOMAIN`），回到遗留单实例游标口径。
 - 回滚后重跑预检，确认十三项口径与本体 digest 一致；不删库、不删既有数据。

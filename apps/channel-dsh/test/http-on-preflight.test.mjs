@@ -395,7 +395,7 @@ test('12. 多实例正例：合法实例标识 + 域已配 + 多 home 映射含�
   const orgToken = makeToken(ORG_SCOPES);
   const botToken = makeToken(['handoff:write'], 'b1');
   try {
-    const extra = { STATION_BRIDGE_INSTANCE: 'inst-a', STATION_DOMAIN: 'd-a', SOFAGENT_S1A_HOMES: HOMES_A };
+    const extra = { STATION_BRIDGE_INSTANCE: 'inst-a', STATION_BRIDGE_DOMAIN: 'd-a', SOFAGENT_S1A_HOMES: HOMES_A };
     const envFile = writeEnv([...baseEntries(base, orgToken, botToken, extra), ...Object.entries(extra)]);
     const r = await runPre(envFile);
     assert.equal(r.exitCode, 0, r.output);
@@ -405,14 +405,36 @@ test('12. 多实例正例：合法实例标识 + 域已配 + 多 home 映射含�
   } finally { await stopMock(mock); }
 });
 
-test('13. instance_partition 负例：实例标识非法 / 缺 STATION_DOMAIN → not ok，detail 点名，不回显值', async () => {
+// 旧幻影键（R1-01）：桥真实契约为 STATION_BRIDGE_DOMAIN；旧键名在源码/手册已清零，本用例以拼接字面量引用，仓内不残留旧键名。
+const LEGACY_DOMAIN_KEY = 'STATION_' + 'DOMAIN';
+test('12b. 桥契约键正例：只设 STATION_BRIDGE_DOMAIN=d-a（旧幻影键未设）+ 合法实例 + 多 home 含本域 → instance_partition / domain_isolation 双 ok 且非 legacy 文案（R1-01 键名漂移锁定）', async () => {
+  const mock = mockCenter({ metaBody });
+  const base = await listenMock(mock);
+  const orgToken = makeToken(ORG_SCOPES);
+  const botToken = makeToken(['handoff:write'], 'b1');
+  delete process.env[LEGACY_DOMAIN_KEY];
+  try {
+    assert.equal(process.env[LEGACY_DOMAIN_KEY], undefined, '前置：旧幻影键未注入');
+    const extra = { STATION_BRIDGE_INSTANCE: 'inst-a', STATION_BRIDGE_DOMAIN: 'd-a', SOFAGENT_S1A_HOMES: HOMES_A };
+    const envFile = writeEnv([...baseEntries(base, orgToken, botToken, extra), ...Object.entries(extra)]);
+    const r = await runPre(envFile);
+    assert.equal(r.exitCode, 0, r.output);
+    assert.equal(r.parsed.checks.instance_partition.ok, true, r.parsed.checks.instance_partition.detail);
+    assert.equal(r.parsed.checks.domain_isolation.ok, true, r.parsed.checks.domain_isolation.detail);
+    assert.ok(!r.parsed.checks.instance_partition.detail.includes('legacy'), 'instance_partition 非 legacy 文案');
+    assert.ok(!r.parsed.checks.domain_isolation.detail.includes('legacy'), 'domain_isolation 非 legacy 文案');
+    assert.ok(!r.output.includes(LEGACY_DOMAIN_KEY), '输出不得出现旧幻影键名');
+  } finally { await stopMock(mock); }
+});
+
+test('13. instance_partition 负例：实例标识非法 / 缺 STATION_BRIDGE_DOMAIN → not ok，detail 点名，不回显值', async () => {
   const mock = mockCenter({ metaBody });
   const base = await listenMock(mock);
   const orgToken = makeToken(ORG_SCOPES);
   const botToken = makeToken(['handoff:write'], 'b1');
   try {
     const badInst = writeEnv(baseEntries(base, orgToken, botToken).concat([
-      ['STATION_BRIDGE_INSTANCE', 'bad/id'], ['STATION_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', HOMES_A],
+      ['STATION_BRIDGE_INSTANCE', 'bad/id'], ['STATION_BRIDGE_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', HOMES_A],
     ]));
     const r1 = await runPre(badInst);
     assert.equal(r1.exitCode, 3, r1.output);
@@ -426,7 +448,7 @@ test('13. instance_partition 负例：实例标识非法 / 缺 STATION_DOMAIN �
     const r2 = await runPre(noDomain);
     assert.equal(r2.exitCode, 3, r2.output);
     assert.equal(r2.parsed.checks.instance_partition.ok, false);
-    assert.ok(r2.parsed.checks.instance_partition.detail.includes('STATION_DOMAIN'));
+    assert.ok(r2.parsed.checks.instance_partition.detail.includes('STATION_BRIDGE_DOMAIN'));
   } finally { await stopMock(mock); }
 });
 
@@ -437,7 +459,7 @@ test('14. s1a_homes 负例：坏 JSON 解析非法；映射 home 非目录 → n
   const botToken = makeToken(['handoff:write'], 'b1');
   try {
     const badJson = writeEnv(baseEntries(base, orgToken, botToken).concat([
-      ['STATION_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', '{not-json'],
+      ['STATION_BRIDGE_DOMAIN', 'd-a'], ['SOFAGENT_S1A_HOMES', '{not-json'],
     ]));
     const r1 = await runPre(badJson);
     assert.equal(r1.exitCode, 3, r1.output);
@@ -446,7 +468,7 @@ test('14. s1a_homes 负例：坏 JSON 解析非法；映射 home 非目录 → n
     assert.ok(!r1.output.includes('{not-json'), '非法 JSON 原值不得回显');
 
     const nonDir = writeEnv(baseEntries(base, orgToken, botToken).concat([
-      ['STATION_DOMAIN', 'd-a'],
+      ['STATION_BRIDGE_DOMAIN', 'd-a'],
       ['SOFAGENT_S1A_HOMES', JSON.stringify({ 'd-a': path.join(tmp, 'rp30-no-such-dir') })],
     ]));
     const r2 = await runPre(nonDir);
@@ -457,14 +479,14 @@ test('14. s1a_homes 负例：坏 JSON 解析非法；映射 home 非目录 → n
   } finally { await stopMock(mock); }
 });
 
-test('15. domain_isolation 负例：STATION_DOMAIN 已配但多 home 映射不含本域 → not ok；未配多 home 回落遗留 ok', async () => {
+test('15. domain_isolation 负例：STATION_BRIDGE_DOMAIN 已配但多 home 映射不含本域 → not ok；未配多 home 回落遗留 ok', async () => {
   const mock = mockCenter({ metaBody });
   const base = await listenMock(mock);
   const orgToken = makeToken(ORG_SCOPES);
   const botToken = makeToken(['handoff:write'], 'b1');
   try {
     const missing = writeEnv(baseEntries(base, orgToken, botToken).concat([
-      ['STATION_BRIDGE_INSTANCE', 'inst-b'], ['STATION_DOMAIN', 'd-b'], ['SOFAGENT_S1A_HOMES', HOMES_A],
+      ['STATION_BRIDGE_INSTANCE', 'inst-b'], ['STATION_BRIDGE_DOMAIN', 'd-b'], ['SOFAGENT_S1A_HOMES', HOMES_A],
     ]));
     const r1 = await runPre(missing);
     assert.equal(r1.exitCode, 3, r1.output);
@@ -473,7 +495,7 @@ test('15. domain_isolation 负例：STATION_DOMAIN 已配但多 home 映射不�
     assert.ok(r1.parsed.checks.domain_isolation.detail.includes('d-b'));
 
     const legacySingle = writeEnv(baseEntries(base, orgToken, botToken).concat([
-      ['STATION_DOMAIN', 'd-b'],
+      ['STATION_BRIDGE_DOMAIN', 'd-b'],
     ]));
     const r2 = await runPre(legacySingle);
     assert.equal(r2.parsed.checks.domain_isolation.ok, true);

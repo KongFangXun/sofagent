@@ -393,3 +393,38 @@ test('R1-05: 非字符串域标记在分区模式回落本域，不被误跳过'
     assert.ok(!out.some((x) => x.code === 'DOMAIN_NOT_MINE'), '非字符串/空白标记回落本域，不被跳过');
   } finally { e.main.close(); }
 });
+
+test('FIX-2: 分区模式直调 syncTicket(跨域工单) → DOMAIN_NOT_MINE，带 instance，游标/落账/发卡零改动（R1-02 内层域闸）', async () => {
+  const e = await makeEnv();
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (...a) => { fetchCalls.push(a); throw new Error('unit test must not fetch'); };
+  try {
+    const cfg = { domainId: 'd2', instanceId: 'inst-b', statePath: path.join(e.dir, 'state-b.json'), s1aHome: e.s1aHome, consoleDb: e.consoleFile, ontology: e.consoleFile };
+    const tCross = ticket('tk-fix2-cross', { source: 'feishu', id: 'ou_u2' }, { domain: 'd1' });
+    const r = await syncTicket(tCross, { mainDb: e.main, ontology, s1aHome: e.s1aHome, skipCard: true, s1aEnv: { ...process.env, S1A_HOME: e.s1aHome }, cfg });
+    assert.equal(r.code, 'DOMAIN_NOT_MINE');
+    assert.equal(r.stage, 'skipped');
+    assert.equal(r.instance, 'inst-b');
+    assert.ok(!fs.existsSync(cfg.statePath), '跨域票未写游标');
+    const row = e.main.prepare("SELECT domain_id FROM object_state WHERE object_ref = ?").get('/work/tk-fix2-cross');
+    assert.ok(!row, '跨域票未落账');
+    assert.equal(fetchCalls.length, 0, '跨域票零发卡（零网络）');
+  } finally {
+    globalThis.fetch = origFetch;
+    e.main.close();
+  }
+});
+
+test('FIX-2: 无域标记工单直调仍按本域推进（遗留兼容锁定，不被误跳过）', async () => {
+  const e = await makeEnv();
+  try {
+    const cfg = { domainId: 'd1', instanceId: 'inst-a', statePath: path.join(e.dir, 'state-a.json'), s1aHome: e.s1aHome, consoleDb: e.consoleFile, ontology: e.consoleFile };
+    const tNone = ticket('tk-fix2-nodomain', { source: 'feishu', id: 'ou_u1' });
+    const r = await syncTicket(tNone, { mainDb: e.main, ontology, s1aHome: e.s1aHome, skipCard: true, s1aEnv: { ...process.env, S1A_HOME: e.s1aHome }, cfg });
+    assert.ok(['dispatched', 'submitted', 'chat_reply'].includes(r.stage), `无域标记票按本域推进，stage=${r.stage}`);
+    assert.equal(r.instance, 'inst-a');
+    const row = e.main.prepare("SELECT domain_id FROM object_state WHERE object_ref = ?").get('/work/tk-fix2-nodomain');
+    assert.ok(row && row.domain_id === 'd1', '落本域 d1');
+  } finally { e.main.close(); }
+});

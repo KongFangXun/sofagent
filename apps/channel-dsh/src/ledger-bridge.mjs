@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { createObject, getObject, handoff, openDb as openMainDb } from '../../bridge/src/lib.mjs';
-import { INSTANCE_ID_RE, isValidInstanceId } from '../../bridge/src/instance-id.mjs';
+import { INSTANCE_ID_RE, isValidInstanceId, ENV_BRIDGE_INSTANCE, ENV_BRIDGE_DOMAIN } from '../../bridge/src/instance-id.mjs';
 import { loadOntology } from '../../bridge/src/ontology.mjs';
 import { rolesOf, issueToken } from '../../bridge/src/identity.mjs';
 import { createGateHold } from '../../bridge/src/gate-hold.mjs';
@@ -68,12 +68,12 @@ export const DEFAULTS = {
   dshDb: process.env.DSH_DB_PATH || '/root/.dsh/state/superagent/orchestrator.sqlite',
   consoleDb: process.env.CONSOLE_DB_PATH || '/opt/sofagent/.sofagent/console.db',
   ontology: process.env.ONTOLOGY_PATH || '/opt/sofagent/ontology/export.json',
-  domainId: process.env.STATION_BRIDGE_DOMAIN || 'd1',
+  domainId: process.env[ENV_BRIDGE_DOMAIN] || 'd1',
   mainBot: process.env.STATION_BRIDGE_BOT || 'b.triage',
   pollMs: Number(process.env.STATION_BRIDGE_POLL_MS || 10000),
   statePath: process.env.STATION_BRIDGE_STATE || '/var/lib/sofagent/station-bridge/state.json',
   // RP-30 P1 实例标识：env STATION_BRIDGE_INSTANCE，缺省 '' = 单实例遗留模式（行为逐字不变）
-  instanceId: process.env.STATION_BRIDGE_INSTANCE || '',
+  instanceId: process.env[ENV_BRIDGE_INSTANCE] || '',
 };
 
 const TERMINAL_S1A = new Set(['done', 'failed', 'cancelled']);
@@ -102,7 +102,7 @@ export function ticketDomain(ticket) {
 /** RP-30 P1：归一化桥配置。instanceId 过字符集闸（非法即抛）；statePath 按实例隔离派生（显式 env / 显式 cfg 优先）。 */
 export function normalizeCfg(raw, envLike = process.env) {
   const cfg = { ...DEFAULTS, ...(raw || {}) };
-  cfg.instanceId = nonEmpty(cfg.instanceId) ? String(cfg.instanceId) : String(envLike.STATION_BRIDGE_INSTANCE || '');
+  cfg.instanceId = nonEmpty(cfg.instanceId) ? String(cfg.instanceId) : String(envLike[ENV_BRIDGE_INSTANCE] || '');
   if (cfg.instanceId && !isValidInstanceId(cfg.instanceId)) {
     throw new Error(`invalid instanceId "${cfg.instanceId}": must match /${INSTANCE_ID_RE.source}/`);
   }
@@ -1830,6 +1830,14 @@ async function syncTicketInner(ticket, deps = {}) {
   const idemKey = nonEmpty(cfg.instanceId) ? `dsh:${cfg.instanceId}:${domainId}:${ticket.id}` : `dsh:${ticket.id}`;
   // RP-30 P1：返回对象实例字段——instanceId 为空串时省略该键，保遗留输出形状逐字不变
   const instField = () => nonEmpty(cfg.instanceId) ? { instance: cfg.instanceId } : {};
+  // RP-30 FIX-2（R1-02）：域闸收敛到内层入口——分区模式下工单域标记非本域 → 直接跳过，
+  // 不读 state、不落账、不发卡、不写游标；不论调用方走 syncAll 还是直调 syncTicket，口径一致、不双计。
+  if (nonEmpty(cfg.instanceId)) {
+    const td = ticketDomain(ticket);
+    if (td !== null && td !== cfg.domainId) {
+      return { ticket: ticket.id, stage: 'skipped', code: 'DOMAIN_NOT_MINE', ...instField() };
+    }
+  }
   let corruptNotice = null;
   const st = deps.state || readState(cfg.statePath, { onCorrupt: (info) => { corruptNotice = info; if (typeof deps.onCorrupt === 'function') { try { deps.onCorrupt(info); } catch { /* 钩子异常不影响恢复 */ } } } }, { instanceId: cfg.instanceId });
   if (!st.tickets || typeof st.tickets !== 'object' || Array.isArray(st.tickets)) st.tickets = {};
@@ -3079,11 +3087,27 @@ export async function notifyApproval(db, { approvalId, chatId = null, baseUrl = 
   } catch { /* 落入下方统一拒绝 */ }
   if (!baseUrlSafe) return { ok: false, reason: 'baseUrl 仅允许回环 http' };
 
-  const ap = db.prepare('SELECT signer_org_id, outcome FROM approval WHERE approval_id = ?').get(approvalId);
+  // RP-30 FIX-3（R1-03）：离线 identity 解析按 approval 本域；无域 / 无本域行 fail-closed，不回落无域查询。
+  // 真实 schema.sql：approval.domain_id NOT NULL；旧最小测试 stub 若未建该列，按遗留单域旧口径（仅兼容 stub，非真实库行为）。
+  const apCols = db.prepare('PRAGMA table_info(approval)').all().map((c) => c.name);
+  const apHasDomain = apCols.includes('domain_id');
+  const ap = apHasDomain
+    ? db.prepare('SELECT signer_org_id, outcome, domain_id FROM approval WHERE approval_id = ?').get(approvalId)
+    : db.prepare('SELECT signer_org_id, outcome FROM approval WHERE approval_id = ?').get(approvalId);
   if (!ap || ap.outcome !== null) return { ok: false, reason: 'approval 不存在或已决' };
-  const idRow = db.prepare("SELECT im_userid FROM identity WHERE org_id = ? AND im_source = 'feishu' AND retired_at IS NULL ORDER BY length(im_userid) DESC LIMIT 1").get(ap.signer_org_id);
-  if (!idRow) return { ok: false, reason: 'signer 无 feishu identity' };
-  const tok = issueToken(db, { im_source: 'feishu', im_userid: idRow.im_userid });
+  const apDomain = apHasDomain ? (ap.domain_id ?? null) : null;
+  let idRow;
+  if (apHasDomain) {
+    if (!nonEmpty(apDomain)) return { ok: false, reason: 'signer 无本域 feishu identity' };
+    idRow = db.prepare("SELECT im_userid FROM identity WHERE org_id = ? AND im_source = 'feishu' AND domain_id = ? AND retired_at IS NULL ORDER BY length(im_userid) DESC LIMIT 1").get(ap.signer_org_id, apDomain);
+  } else {
+    // legacy 最小 stub（无 domain_id 列）：遗留单域口径，旧行为逐字不变
+    idRow = db.prepare("SELECT im_userid FROM identity WHERE org_id = ? AND im_source = 'feishu' AND retired_at IS NULL ORDER BY length(im_userid) DESC LIMIT 1").get(ap.signer_org_id);
+  }
+  if (!idRow) return { ok: false, reason: apHasDomain ? 'signer 无本域 feishu identity' : 'signer 无 feishu identity' };
+  const tok = apHasDomain
+    ? issueToken(db, { im_source: 'feishu', im_userid: idRow.im_userid, domain_id: apDomain })
+    : issueToken(db, { im_source: 'feishu', im_userid: idRow.im_userid });
   if (!tok?.ok || !tok.token) return { ok: false, reason: 'issueToken 未返回 token' };
   const body = chatId ? { approval_id: approvalId, receive_id: chatId } : { approval_id: approvalId };
   try {

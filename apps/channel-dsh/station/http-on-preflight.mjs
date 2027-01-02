@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createConsoleHttpClient, assertLoopbackBase, ConsoleHttpError } from '../../channel-dsh/src/console-http-client.mjs';
 import { readOntologyMeta, ontologyMetaMatches, ONTOLOGY_DIGEST_ALG } from '../../console/src/ontology-meta.mjs';
-import { isValidInstanceId } from '../../bridge/src/instance-id.mjs';
+import { isValidInstanceId, ENV_BRIDGE_INSTANCE, ENV_BRIDGE_DOMAIN } from '../../bridge/src/instance-id.mjs';
 import { parseS1aHomes } from '../../console/src/s1a-homes.mjs';
 
 /** org 票所需 scope 闭集（9 项；board:read/board:write 属 RP-28 P2 引入的最终口径） */
@@ -239,17 +239,17 @@ export async function runPreflight(opts = {}) {
   }
 
   // 11. instance_partition（RP-30 多实例）：STATION_BRIDGE_INSTANCE 未设/空 → 遗留单实例（detail 注明 legacy）；
-  //     设了 → 实例标识须合法（instance-id.mjs 正则单源）且 STATION_DOMAIN 非空；任一不满足 → not ok（点名哪一项，不回显值）。
-  const instRaw = effective.STATION_BRIDGE_INSTANCE;
+  //     设了 → 实例标识须合法（instance-id.mjs 正则单源）且 STATION_BRIDGE_DOMAIN 非空；任一不满足 → not ok（点名哪一项，不回显值）。
+  const instRaw = effective[ENV_BRIDGE_INSTANCE];
   const instValue = typeof instRaw === 'string' ? instRaw.trim() : '';
-  const domainRaw = effective.STATION_DOMAIN;
+  const domainRaw = effective[ENV_BRIDGE_DOMAIN];
   const domainValue = typeof domainRaw === 'string' ? domainRaw.trim() : '';
   if (instValue === '') {
     put('instance_partition', { ok: true, detail: 'legacy（未设 STATION_BRIDGE_INSTANCE，遗留单实例）' });
   } else {
     const badReasons = [];
     if (!isValidInstanceId(instValue)) badReasons.push('实例标识非法（字符集/长度不符）');
-    if (domainValue === '') badReasons.push('STATION_DOMAIN 为空');
+    if (domainValue === '') badReasons.push('STATION_BRIDGE_DOMAIN 为空');
     put('instance_partition', badReasons.length === 0
       ? { ok: true, detail: '实例标识合法 · 域已配置' }
       : { ok: false, detail: badReasons.join('；') });
@@ -289,11 +289,11 @@ export async function runPreflight(opts = {}) {
     }
   }
 
-  // 13. domain_isolation（RP-30 按域隔离）：STATION_DOMAIN 未设 → 单域遗留（ok，detail 注明）；
+  // 13. domain_isolation（RP-30 按域隔离）：STATION_BRIDGE_DOMAIN 未设 → 单域遗留（ok，detail 注明）；
   //     设了 → 若 SOFAGENT_S1A_HOMES 设了，其映射必须含本域（不含 → not ok「本域无专属 home 映射」）；
   //     未设多 home → 单 home 遗留（ok）。域名属配置键可回显，不回显 home 路径以外的值。
   if (domainValue === '') {
-    put('domain_isolation', { ok: true, detail: 'legacy（未设 STATION_DOMAIN，单域遗留）' });
+    put('domain_isolation', { ok: true, detail: 'legacy（未设 STATION_BRIDGE_DOMAIN，单域遗留）' });
   } else if (homesValue === '') {
     put('domain_isolation', { ok: true, detail: 'legacy（单 home 遗留，未配多 home 映射）' });
   } else {
