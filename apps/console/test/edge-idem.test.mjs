@@ -13,8 +13,16 @@ const sealLog = path.join(tmp, 'seal.log'); const failFlag = path.join(tmp, 'sea
 const notifyFailFlag = path.join(tmp, 'notify.failflag');
 const sealStubJs = path.join(tmp, 'seal-stub.cjs');
 fs.writeFileSync(sealStubJs, `
-const fs=require('node:fs');
+const fs=require('node:fs');const path=require('node:path');
 const a=process.argv.slice(2);const ev=a[a.indexOf('--event')+1];
+// 并发用例可控同步闸：SEAL_GATE_DIR 存在时先落 arrived 标记再挂起等 release 标记；非并发用例 env 未设，行为逐字不变
+const gateDir=process.env.SEAL_GATE_DIR;
+if(gateDir){
+  const arrived=path.join(gateDir,'seal.arrived');const release=path.join(gateDir,'seal.release');
+  fs.writeFileSync(arrived,String(Date.now()));
+  const deadline=Date.now()+2000;
+  while(!fs.existsSync(release)){if(Date.now()>deadline)break;try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);}catch(e){/*busy poll*/}}
+}
 if(fs.existsSync(${JSON.stringify(failFlag)})){process.stdout.write(JSON.stringify({ok:false,code:'SEAL_NACK'})+'\\n');process.exit(0);}
 fs.appendFileSync(${JSON.stringify(sealLog)},ev+'\\n');
 const n=fs.readFileSync(${JSON.stringify(sealLog)},'utf8').trim().split('\\n').length;
@@ -151,17 +159,53 @@ test('notify 同 request_id 不同接收人 → 409 STATE_CONFLICT retryable:fal
   assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
 });
 
-test('seal 并发 2 次同 request_id：只落 1 条链记录（另一路 200 replayed 或 in-flight 409 retryable:true 其一）', async () => {
+test('seal 并发 2 次同 request_id：一路 200 首调 + 另一路 409 STATE_CONFLICT retryable:true；第三路重放 200 replayed:true', async () => {
   const rid = 'idem-seal-conc';
   const before = sealCount();
-  const [r1, r2] = await Promise.all([
-    post('/v1/seal/event', sealBody({ request_id: rid }), sealTok),
-    post('/v1/seal/event', sealBody({ request_id: rid }), sealTok),
-  ]);
-  const verdicts = [r1, r2].map((x) => (x.status === 200 ? 'replayed-or-first' : (x.status === 409 && x.json.error?.retryable === true ? 'inflight' : 'other')));
-  assert.ok(verdicts.every((v) => v !== 'other'), `两路均为 200 或 in-flight 409：${JSON.stringify([r1.json, r2.json])}`);
-  assert.equal(sealCount(), before + 1, '并发只落一条链');
-  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
+  // 可控同步闸：seal 桩在执行副作用前先报 arrived 再挂起，确保第二路在首调占位仍在飞（result_json 未回写）时进入，
+  // 消除调度偶然性：按源码语义，先到者占 first 位并执行 seal，后到者撞在飞占位 → 409 inflight
+  const gateDir = path.join(tmp, 'seal-gate');
+  fs.mkdirSync(gateDir, { recursive: true });
+  const arrived = path.join(gateDir, 'seal.arrived');
+  const release = path.join(gateDir, 'seal.release');
+  const waitArrived = async () => {
+    const deadline = Date.now() + 2000;
+    while (!fs.existsSync(arrived)) {
+      if (Date.now() > deadline) throw new Error('seal 桩未在时限内到达闸点');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  process.env.SEAL_GATE_DIR = gateDir;
+  try {
+    const a = post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+    await waitArrived(); // A 已落 first 占位、进入 seal 桩挂起；尚未回写 result_json
+    const b = post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+    const bRes = await b;
+    assert.equal(bRes.status, 409, JSON.stringify(bRes.json));
+    assert.equal(bRes.json.error.code, 'STATE_CONFLICT');
+    assert.equal(bRes.json.error.retryable, true);
+    assert.match(bRes.json.error.message, /进行中/);
+    fs.writeFileSync(release, String(Date.now()));
+    const aRes = await a;
+    assert.equal(aRes.status, 200, JSON.stringify(aRes.json));
+    assert.equal(aRes.json.ok, true);
+    assert.equal(typeof aRes.json.seq, 'number');
+    assert.ok(!('replayed' in aRes.json), '首调不带 replayed');
+    // A 完成后第三路：占位已带 result_json → 重放 200 replayed:true，回同一 seq
+    const cRes = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+    assert.equal(cRes.status, 200, JSON.stringify(cRes.json));
+    assert.equal(cRes.json.ok, true);
+    assert.equal(cRes.json.seq, aRes.json.seq);
+    assert.equal(cRes.json.replayed, true);
+    assert.equal(sealCount(), before + 1, '并发 + 重放只落一条链');
+    const rows = idemRows('seal_event').filter((r) => r.request_id === rid);
+    assert.equal(rows.length, 1);
+    assert.equal(JSON.parse(rows[0].result_json).seq, aRes.json.seq);
+  } finally {
+    delete process.env.SEAL_GATE_DIR;
+    fs.rmSync(arrived, { force: true });
+    fs.rmSync(release, { force: true });
+  }
 });
 
 test('notify 并发 2 次同 request_id：一路 200 首调 + 另一路 409 STATE_CONFLICT retryable:true；第三路重放 200 replayed:true', async () => {
