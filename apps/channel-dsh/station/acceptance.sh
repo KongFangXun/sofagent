@@ -612,6 +612,7 @@ fi
 # 取数键对齐桥侧：traceId = sha256Hex('lf-trace:'+ticketId+':ticket')[:32]，会话锚 worker-<ticket.id>。
 # 工单源：DSH orchestrator 库 ticket 表（KV id/value JSON，含 createdAt/updatedAt）——桥 HTTP 模式（STATION_BRIDGE_HTTP=1）下 ticket 不落 console.db object_state，改读 DSH_DB；ticketId 即 DSH 内部 id（32hex），objectRef 口径 dsh-ticket:<id>。
 # 时间窗：DSH ticket value JSON 的 updatedAt（ISO）；时间戳不可解析的工单不计入分母，单列异常。
+# Langfuse 地址回退链：LANGFUSE_URL 环境变量 → env 文件 LANGFUSE_HOST → STATION_LANGFUSE_URL → 默认 http://127.0.0.1:3000（同 A-16 默认）。
 WIN_MIN="${ACCEPTANCE_WINDOW_MIN:-1440}"
 a18=$(DSH_DB="${DSH_DB}" LANGFUSE_URL="${LANGFUSE_URL:-}" LANGFUSE_PUBLIC_KEY="${LANGFUSE_PUBLIC_KEY:-}" LANGFUSE_SECRET_KEY="${LANGFUSE_SECRET_KEY:-}" ENV_FILE="${ENV_FILE:-}" LANGFUSE_ENV_FILE="${LANGFUSE_ENV_FILE:-}" WIN_MIN="${WIN_MIN}" python3 - <<'PY' || true
 import os, re, sqlite3, json, base64, hashlib, urllib.request, urllib.parse, datetime
@@ -634,7 +635,10 @@ def read_env_file():
 ef = read_env_file()
 pk = os.environ.get('LANGFUSE_PUBLIC_KEY') or ef.get('LANGFUSE_PUBLIC_KEY') or ef.get('LANGFUSE_INIT_PROJECT_PUBLIC_KEY') or ''
 sk = os.environ.get('LANGFUSE_SECRET_KEY') or ef.get('LANGFUSE_SECRET_KEY') or ef.get('LANGFUSE_INIT_PROJECT_SECRET_KEY') or ''
-base = os.environ.get('LANGFUSE_URL', '').rstrip('/')
+base = os.environ.get('LANGFUSE_URL', '').rstrip('/') \
+    or ef.get('LANGFUSE_HOST', '').rstrip('/') \
+    or ef.get('STATION_LANGFUSE_URL', '').rstrip('/') \
+    or 'http://127.0.0.1:3000'
 if not pk or not sk or not base:
     print('NM\tNO_KEY\tLangfuse 未配置或无凭证，观测完整率 not-measured')
     raise SystemExit(0)
