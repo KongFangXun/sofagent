@@ -609,13 +609,14 @@ fi
 
 # A-18：观测完整率——窗口内新工单是否在同一 traceId 下齐备「gate_decision + 桥控制面（gate_verdict/submitted）」span。
 # 口径：窗口 ACCEPTANCE_WINDOW_MIN（默认 1440 分钟）；Langfuse 未配置/无凭证/窗口内无新工单 → not-measured；≥0.9 真实通过，<0.9 FAIL。
-# 取数键对齐桥侧：traceId = sha256Hex('lf-trace:'+ticketId+':ticket')[:32]，会话锚 worker-<ticket.id>；object_ref 为目录锚时按 dsh-ticket:<id> 前缀还原 ticketId。
-# 时间窗：object_state 无 created_at 列（schema 现状），用 updated_at；时间戳不可解析的工单不计入分母，单列异常。
+# 取数键对齐桥侧：traceId = sha256Hex('lf-trace:'+ticketId+':ticket')[:32]，会话锚 worker-<ticket.id>。
+# 工单源：DSH orchestrator 库 ticket 表（KV id/value JSON，含 createdAt/updatedAt）——桥 HTTP 模式（STATION_BRIDGE_HTTP=1）下 ticket 不落 console.db object_state，改读 DSH_DB；ticketId 即 DSH 内部 id（32hex），objectRef 口径 dsh-ticket:<id>。
+# 时间窗：DSH ticket value JSON 的 updatedAt（ISO）；时间戳不可解析的工单不计入分母，单列异常。
 WIN_MIN="${ACCEPTANCE_WINDOW_MIN:-1440}"
-a18=$(CONSOLE_DB="${CONSOLE_DB}" LANGFUSE_URL="${LANGFUSE_URL:-}" LANGFUSE_PUBLIC_KEY="${LANGFUSE_PUBLIC_KEY:-}" LANGFUSE_SECRET_KEY="${LANGFUSE_SECRET_KEY:-}" ENV_FILE="${ENV_FILE:-}" LANGFUSE_ENV_FILE="${LANGFUSE_ENV_FILE:-}" WIN_MIN="${WIN_MIN}" python3 - <<'PY' || true
+a18=$(DSH_DB="${DSH_DB}" LANGFUSE_URL="${LANGFUSE_URL:-}" LANGFUSE_PUBLIC_KEY="${LANGFUSE_PUBLIC_KEY:-}" LANGFUSE_SECRET_KEY="${LANGFUSE_SECRET_KEY:-}" ENV_FILE="${ENV_FILE:-}" LANGFUSE_ENV_FILE="${LANGFUSE_ENV_FILE:-}" WIN_MIN="${WIN_MIN}" python3 - <<'PY' || true
 import os, re, sqlite3, json, base64, hashlib, urllib.request, urllib.parse, datetime
 from urllib.parse import quote
-db = os.environ['CONSOLE_DB']
+db = os.environ['DSH_DB']
 
 # S-2：凭证先取环境变量，再回退 LANGFUSE_ENV_FILE / ENV_FILE（同 A-16 口径；两源皆无 → NM）
 def read_env_file():
@@ -640,9 +641,18 @@ if not pk or not sk or not base:
 
 WIN_MIN = int(os.environ['WIN_MIN'])
 since_epoch = (datetime.datetime.utcnow() - datetime.timedelta(minutes=WIN_MIN)).timestamp()
+
+def _ts(vjson):
+    """DSH ticket value JSON → (object_ref, updated_at)；解析失败返回 None"""
+    try:
+        v = json.loads(vjson)
+        return (f"dsh-ticket:{v['id']}", v.get('updatedAt') or v.get('createdAt'))
+    except Exception:
+        return None
+
 try:
     conn = sqlite3.connect('file:' + quote(os.path.abspath(db), safe='/') + '?mode=ro', uri=True)
-    rows = conn.execute("SELECT object_ref, updated_at FROM object_state WHERE object_type='ticket'").fetchall()
+    rows = [t for t in (_ts(r[0]) for r in conn.execute("SELECT value FROM ticket").fetchall()) if t]
     conn.close()
 except Exception as e:
     print(f'NM\tDB\t读工单表失败：{type(e).__name__}')
