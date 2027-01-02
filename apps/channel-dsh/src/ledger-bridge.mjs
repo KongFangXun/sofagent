@@ -2371,7 +2371,7 @@ async function syncTicketInner(ticket, deps = {}) {
         // 票结频次低，可接受）。不用 setImmediate「真异步」：只改时机不改阻塞时长，且 --once/进程退出路径会丢掉清理。
         // 旧写法 `void Promise.resolve(fn()).catch()` 并不隔离异常（fn 同步抛出由 try/catch 接），已改为直呼。
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
+          try { (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: rec.step, mode: 'history', object_ref: product.objectRef };
       }
@@ -2394,7 +2394,7 @@ async function syncTicketInner(ticket, deps = {}) {
         persistRec(st, cfg, ticket.id, rec, deps);
         // 票结清 DSH worktree（0232 §一）：同步 spawnSync，口径与理由同 history 块（不用 setImmediate）
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
+          try { (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'cancelled', object_ref: product.objectRef };
       }
@@ -2407,11 +2407,24 @@ async function syncTicketInner(ticket, deps = {}) {
       //   ② step==='submitted' 后 L2407 守卫（step!=='submitted' && curState==='assigned'）使 PR 回环 L2658/2675/2721 不再进入，
       //      桥对 product.dir 不再有硬读：readHeadShaNow 对缺失目录容错回 null，execution_directory 只是结果里的字符串记录；
       //   ③ 候选甲（PR 合并后）无挂点：桥不跟踪 PR 状态（无 prMerged 类字段），且 merge-base 门禁天然只在合并后才放行删除。
-      // 一次性守卫 rec.cleanupDone：与 DE1 prevStep 守卫同口径。本轮未合并 → skip 后不重试（cleanupDone 已置位）；目录与分支都保留，需人工核或下张卡定重试策略。
       if (ticket.ended && rec.step === 'submitted' && !rec.cleanupDone) {
-        rec.cleanupDone = true;
-        persistRec(st, cfg, ticket.id, rec, deps);
-        try { (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
+        let res = { removed: [], skipped: [], orphanBranches: [] };
+        try {
+          res = (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }) || res;
+        } catch (e) { console.error(`[worktree-cleanup] threw for ${ticket.id}: ${e?.message || e}`); }
+        // 兜底：畸形返回（缺 removed/skipped）视为「已处理」置位，防 TypeError 炸整轮 poll
+        const removedN = Array.isArray(res?.removed) ? res.removed.length : 0;
+        const skippedN = Array.isArray(res?.skipped) ? res.skipped.length : 0;
+        // 重试语义：门禁因时序拒（分支未合入 / 脏树 / locked）→ skipped 非空且 removed 空 → 不置位，下轮重试；
+        // 已清 / 目录不存在 / 回滚失败成孤儿 / 抛异常 → 置位不再重试。
+        // 结构性限制（R1 异议 2/3，下卡另立）：桥开的 PR 不是 DSH own Thread，worker ready 即 ended，此时分支必未合入；
+        // merge-base 门禁的 HEAD 是 worktree 所属主仓本地 main（生产 /root/src/DSH-SuperAgent，人工合并），非 station-sync 跟的 /opt/sofagent。
+        if (removedN > 0 || skippedN === 0) {
+          rec.cleanupDone = true;
+          persistRec(st, cfg, ticket.id, rec, deps);
+        } else {
+          console.error(`[worktree-cleanup] deferred for ${ticket.id}: ${res.skipped.join(', ')}`);
+        }
       }
 
       // 产物收口跳：只看 assignments 里最新一个 assignment（防前一次 failed、后一次 pending 重试时误拿旧报告送审）
@@ -2952,7 +2965,7 @@ async function syncTicketInner(ticket, deps = {}) {
         persistRec(st, cfg, ticket.id, rec, deps);
         // 票结清 DSH worktree（0232 §一）：同步 spawnSync，口径与理由同 history 块（不用 setImmediate）
         if (prevStep !== 'history_done' && prevStep !== 'cancelled' && prevStep !== 'failed_done') {
-          try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
+          try { (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
         }
         return { ticket: ticket.id, session_id: sessionId, task_id: rec.taskId, org_id: orgId, stage: 'failed_done', object_ref: product.objectRef };
       }

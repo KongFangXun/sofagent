@@ -1,7 +1,8 @@
 // DF2-S2 F-1：ledger-bridge DF2 挂点（live 票停在 submitted 后 ended → 清 worktree）行为回归。
-// 三场景：(a) 触发  (b) 一次性守卫  (c) 与 person-stop 出口互斥。
+// 七场景：(a) 触发  (b) 一次性守卫  (c) 与 person-stop 出口互斥  (d) 时序拒后重试  (d2) 混合返回置位  (e) 抛异常置位  (f) 畸形返回。
+// 置位判据 `removedN > 0 || skippedN === 0` 两个子句各由一场景钉住：(d) 钉 skipped 非空、(d2) 钉 removed 非空。
 // 环境：照搬 ledger-bridge.test.mjs 的 makeSyncEnv（内存桩 task-writer + 临时 s1a/console 库，零网络）。
-// cleanup 注入：deps.cleanupEndedWorktree（S1b 改造一行 `deps.cleanupEndedWorktree || cleanupEndedWorktree`，默认回落 import）。
+// cleanup 注入：deps.cleanupEndedWorktree（默认回落 import）。DF2 挂点 + DE1 三处（history / person-stop / failed_done）共用此注入点。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -197,7 +198,109 @@ test('(c) 互斥：ended.by=person → 走 person-stop 出口 stage=cancelled，
     const r2 = await e.run({ ...t, ended: { by: 'person', outcome: 'stopped', at: '2026-12-31T00:00:00Z' } });
     assert.equal(r2.stage, 'cancelled', `person-stop 应出 cancelled: ${JSON.stringify(r2)}`);
     assert.equal(e.readRec(t.id).step, 'cancelled');
-    assert.equal(e.cleanupCalls.length, 0, 'person-stop 出口在 DF2 挂点之前 return，DF2 注入的 cleanup 不应被调');
+    // R1 异议 5 后 DE1 三处（history / person-stop / failed_done）也走 deps → person-stop 出口自身的清理会打到同一注入点，记 1 次是 DE1 的、不是 DF2 挂点的。
+    // DF2 挂点互斥判据因此不看调用次数，看：挂点条件 step==='submitted' 已不成立（step=cancelled 且出口在挂点前 return）+ cleanupDone 未置位（置位逻辑只存在于 DF2 挂点）。
+    assert.equal(e.cleanupCalls.length, 1, `person-stop 的 DE1 清理应经 deps 调 1 次: ${JSON.stringify(e.cleanupCalls)}`);
+    assert.equal(e.cleanupCalls[0].ticketId, t.id);
     assert.equal(e.readRec(t.id).cleanupDone, undefined, 'DF2 挂点未进入，cleanupDone 应为 undefined');
+  } finally { e.main.close(); }
+});
+
+test('(d) 时序拒后重试：首轮门禁 skip（removed 空、skipped 非空）→ cleanupDone 不置位；次轮 removed → 置位，cleanup 共调 2 次', async () => {
+  const e = await makeSyncEnv();
+  try {
+    const t = liveTicket('tk-df2-d');
+    const results = [
+      { removed: [], skipped: ['/root/src/work/x-abc'], orphanBranches: [] },  // 第一轮：分支未合入 / 脏树 / locked → 门禁拒
+      { removed: ['/root/src/work/x-abc'], skipped: [], orphanBranches: [] },   // 第二轮：主仓 ff 后放行
+    ];
+    const injected = { cleanupEndedWorktree: (ticketId, opts) => { e.cleanupCalls.push({ ticketId, hasLog: typeof opts?.log === 'function' }); return results[e.cleanupCalls.length - 1]; } };
+    await e.run(t, injected);
+    assert.equal(e.readRec(t.id).step, 'submitted');
+
+    const ended = { ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } };
+    const r2 = await e.run(ended, injected);
+    assert.equal(e.cleanupCalls.length, 1);
+    const rec2 = e.readRec(t.id);
+    assert.equal(rec2.cleanupDone, undefined, `时序拒不应置位 cleanupDone: ${JSON.stringify(rec2)}`);
+    assert.equal(rec2.step, 'submitted', '挂点不改 step');
+
+    const r3 = await e.run(ended, injected);
+    assert.equal(e.cleanupCalls.length, 2, `未置位应下轮重试 cleanup: ${JSON.stringify(e.cleanupCalls)}`);
+    assert.equal(e.cleanupCalls[1].ticketId, t.id);
+    assert.equal(e.cleanupCalls[1].hasLog, true);
+    assert.equal(e.readRec(t.id).cleanupDone, true, 'removed 后须置位');
+    assert.equal(r2.stage, 'submitted');
+    assert.equal(r3.stage, 'submitted');
+
+    // 置位后第三轮：守卫拦截，不再调
+    await e.run(ended, injected);
+    assert.equal(e.cleanupCalls.length, 2, `置位后不应再调 cleanup: ${JSON.stringify(e.cleanupCalls)}`);
+  } finally { e.main.close(); }
+});
+
+test('(d2) 混合返回：removed 非空且 skipped 非空（同票多目录，部分已清）→ 置位不重试', async () => {
+  const e = await makeSyncEnv();
+  try {
+    const t = liveTicket('tk-df2-d2');
+    const origErr = console.error;
+    const errLines = [];
+    console.error = (...a) => errLines.push(a.map(String).join(' '));
+    let cleanupCalls = 0;
+    const injected = { cleanupEndedWorktree: () => { cleanupCalls++; return { removed: ['/root/src/work/x-abc'], skipped: ['/root/src/work/y-abc'], orphanBranches: [] }; } };
+    let r2;
+    try {
+      await e.run(t, injected);
+      r2 = await e.run({ ...t, ended: { by: 'executor', outcome: 'completed' } }, injected);
+    } finally { console.error = origErr; }
+    assert.equal(r2.stage, 'submitted');
+    assert.equal(cleanupCalls, 1, `票 ended 后应恰好调 1 次: calls=${cleanupCalls}`);
+    assert.equal(e.readRec(t.id).cleanupDone, true, 'removed 非空即置位（部分已清，不重试）');
+    assert.ok(!errLines.some((l) => l.includes('deferred for')), `removed 非空不应打 deferred: ${JSON.stringify(errLines)}`);
+
+    // 置位后不重试
+    await e.run({ ...t, ended: { by: 'executor', outcome: 'completed' } }, injected);
+    assert.equal(cleanupCalls, 1, `混合返回置位后不应重试 cleanup: calls=${cleanupCalls}`);
+  } finally { e.main.close(); }
+});
+
+test('(e) 抛异常置位：cleanup throw → cleanupDone 置位不重试，异常不外抛', async () => {
+  const e = await makeSyncEnv();
+  try {
+    const t = liveTicket('tk-df2-e');
+    const origErr = console.error;
+    const errLines = [];
+    console.error = (...a) => errLines.push(a.map(String).join(' '));
+    const boom = { cleanupEndedWorktree: () => { throw new Error('boom'); } };
+    let r2;
+    try {
+      await e.run(t, boom);
+      r2 = await e.run({ ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } }, boom);
+    } finally { console.error = origErr; }
+    assert.equal(r2.stage, 'submitted', `抛异常不应中断 syncTicket: ${JSON.stringify(r2)}`);
+    const rec2 = e.readRec(t.id);
+    assert.equal(rec2.cleanupDone, true, '抛异常须置位（不重试）');
+    assert.ok(errLines.some((l) => l.includes('[worktree-cleanup] threw for') && l.includes('boom')), `应 console.error 记异常: ${JSON.stringify(errLines)}`);
+
+    // 置位后不重试：换成会计数的 mock，再跑一轮应零调用
+    let retried = 0;
+    await e.run({ ...t, ended: { by: 'executor', outcome: 'completed' } }, { cleanupEndedWorktree: () => { retried++; return { removed: [], skipped: [], orphanBranches: [] }; } });
+    assert.equal(retried, 0, '抛异常置位后不应重试 cleanup');
+  } finally { e.main.close(); }
+});
+
+test('(f) 畸形返回：cleanup 返回缺字段的 {} → 不抛、置位不重试', async () => {
+  const e = await makeSyncEnv();
+  try {
+    const t = liveTicket('tk-df2-f');
+    let calls = 0;
+    const injected = { cleanupEndedWorktree: () => { calls++; return {}; } };
+    await e.run(t, injected);
+    const ended = { ...t, ended: { by: 'executor', outcome: 'completed' } };
+    const r2 = await e.run(ended, injected);
+    assert.equal(r2.stage, 'submitted', `畸形返回不应中断 syncTicket: ${JSON.stringify(r2)}`);
+    assert.equal(e.readRec(t.id).cleanupDone, true, '畸形返回视为已处理，须置位');
+    await e.run(ended, injected);
+    assert.equal(calls, 1, `畸形返回置位后不应重试: calls=${calls}`);
   } finally { e.main.close(); }
 });

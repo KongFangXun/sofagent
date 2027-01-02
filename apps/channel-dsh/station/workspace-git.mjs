@@ -429,6 +429,7 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
  * 只认精确前缀 `agent/`：for-each-ref 在 git 2.54 实测已精确到 agent/；此过滤是防御，防旧版 git 同前缀分支混入。
  * 主仓不存在 / 非目录 / git 失败 → 返回 `[]`（巡检失败关闭为空，不抛）。
  */
+// TODO(df3): 接巡检脚本或 CLI，当前仅测试调用，无生产消费方
 export function listOrphanBranches({ mainGitDir, gitBin = 'git', log = () => {} } = {}) {
   if (typeof mainGitDir !== 'string' || !mainGitDir) return [];
   const run = (args) => {
