@@ -2407,11 +2407,11 @@ async function syncTicketInner(ticket, deps = {}) {
       //   ② step==='submitted' 后 L2407 守卫（step!=='submitted' && curState==='assigned'）使 PR 回环 L2658/2675/2721 不再进入，
       //      桥对 product.dir 不再有硬读：readHeadShaNow 对缺失目录容错回 null，execution_directory 只是结果里的字符串记录；
       //   ③ 候选甲（PR 合并后）无挂点：桥不跟踪 PR 状态（无 prMerged 类字段），且 merge-base 门禁天然只在合并后才放行删除。
-      // 一次性守卫 rec.cleanupDone：与 DE1 prevStep 守卫同口径（本轮未合并 → skip 后不重试，残留交 listOrphanBranches 巡检）。
+      // 一次性守卫 rec.cleanupDone：与 DE1 prevStep 守卫同口径。本轮未合并 → skip 后不重试（cleanupDone 已置位）；目录与分支都保留，需人工核或下张卡定重试策略。
       if (ticket.ended && rec.step === 'submitted' && !rec.cleanupDone) {
         rec.cleanupDone = true;
         persistRec(st, cfg, ticket.id, rec, deps);
-        try { cleanupEndedWorktree(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
+        try { (deps.cleanupEndedWorktree || cleanupEndedWorktree)(ticket.id, { log: (m) => console.log(`[worktree-cleanup] ${m}`) }); } catch { /* 清理尽力而为 */ }
       }
 
       // 产物收口跳：只看 assignments 里最新一个 assignment（防前一次 failed、后一次 pending 重试时误拿旧报告送审）

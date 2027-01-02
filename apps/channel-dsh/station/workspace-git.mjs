@@ -399,6 +399,7 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
     }
     // 第三步：目录已清，再删分支（不带 -D；门禁已确认合并，正常 rc=0）。
     // rc≠0（如分支配了上游且未合入上游）→ 回滚复建目录，保持「目录+分支」原子；绝不 -D 强删。
+    // DSH 默认路径（worktree add -b + push 无 -u）不设 upstream，拒删仅在人工 push -u 后出现；回滚是防御，非常规路径。
     const bd = run(['-C', mainGitDir, 'branch', '-d', branch]);
     if (bd.status === 0) {
       removed.push(dir);
@@ -425,7 +426,7 @@ export function cleanupEndedWorktree(ticketId, { workRoot = '/root/src/work', gi
  * List `agent/*` branches in `mainGitDir` with no worktree checked out on them. Read-only.
  *
  * 判据：`for-each-ref refs/heads/agent` 全量 vs `worktree list --porcelain` 的 `branch refs/heads/...` 行；
- * 只认精确前缀 `agent/`（`for-each-ref refs/heads/agent` 会连带 `agent-deep` 等同前缀仓，须过滤）。
+ * 只认精确前缀 `agent/`：for-each-ref 在 git 2.54 实测已精确到 agent/；此过滤是防御，防旧版 git 同前缀分支混入。
  * 主仓不存在 / 非目录 / git 失败 → 返回 `[]`（巡检失败关闭为空，不抛）。
  */
 export function listOrphanBranches({ mainGitDir, gitBin = 'git', log = () => {} } = {}) {
