@@ -1,6 +1,7 @@
 // DF2-S2 F-1：ledger-bridge DF2 挂点（live 票停在 submitted 后 ended → 清 worktree）行为回归。
-// 七场景：(a) 触发  (b) 一次性守卫  (c) 与 person-stop 出口互斥  (d) 时序拒后重试  (d2) 混合返回置位  (e) 抛异常置位  (f) 畸形返回。
-// 置位判据 `removedN > 0 || skippedN === 0` 两个子句各由一场景钉住：(d) 钉 skipped 非空、(d2) 钉 removed 非空。
+// 七场景：(a) 触发  (b) 一次性守卫  (c) 与 person-stop 出口互斥  (d) 时序拒后重试  (d2) 混合返回重试  (e) 抛异常置位  (f) 畸形返回。
+// 置位判据 `skippedN === 0`（全清才置位）：(d) 钉时序拒不置位、(d2) 钉 mixed 不置位；(a)/(e)/(f) 钉 skipped 空置位。
+// deferred 日志正向覆盖（DF2-S2b-2）：(d)/(d2) 捕获 console.error，断言被拒轮恰好 1 条含 deferred + ticketId。
 // 环境：照搬 ledger-bridge.test.mjs 的 makeSyncEnv（内存桩 task-writer + 临时 s1a/console 库，零网络）。
 // cleanup 注入：deps.cleanupEndedWorktree（默认回落 import）。DF2 挂点 + DE1 三处（history / person-stop / failed_done）共用此注入点。
 import test from 'node:test';
@@ -206,7 +207,7 @@ test('(c) 互斥：ended.by=person → 走 person-stop 出口 stage=cancelled，
   } finally { e.main.close(); }
 });
 
-test('(d) 时序拒后重试：首轮门禁 skip（removed 空、skipped 非空）→ cleanupDone 不置位；次轮 removed → 置位，cleanup 共调 2 次', async () => {
+test('(d) 时序拒后重试：首轮门禁 skip（removed 空、skipped 非空）→ 打 deferred 日志且 cleanupDone 不置位；次轮 removed → 置位，cleanup 共调 2 次', async () => {
   const e = await makeSyncEnv();
   try {
     const t = liveTicket('tk-df2-d');
@@ -215,52 +216,79 @@ test('(d) 时序拒后重试：首轮门禁 skip（removed 空、skipped 非空�
       { removed: ['/root/src/work/x-abc'], skipped: [], orphanBranches: [] },   // 第二轮：主仓 ff 后放行
     ];
     const injected = { cleanupEndedWorktree: (ticketId, opts) => { e.cleanupCalls.push({ ticketId, hasLog: typeof opts?.log === 'function' }); return results[e.cleanupCalls.length - 1]; } };
-    await e.run(t, injected);
-    assert.equal(e.readRec(t.id).step, 'submitted');
+    const origErr = console.error;
+    const errLines = [];
+    console.error = (...a) => errLines.push(a.map(String).join(' '));
+    let rec2;
+    let r3;
+    try {
+      await e.run(t, injected);
+      await e.run({ ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } }, injected);
+      rec2 = e.readRec(t.id);
+      // 正向覆盖 deferred 日志：时序拒的那一轮须恰好打 1 条含 deferred + ticketId 的 console.error（运维 grep「门禁拒了」的唯一入口）
+      const deferredAfterR2 = errLines.filter((l) => l.includes('deferred for') && l.includes(t.id));
+      assert.equal(e.cleanupCalls.length, 1, `时序拒轮 cleanup 应恰好调 1 次: ${JSON.stringify(e.cleanupCalls)}`);
+      assert.equal(deferredAfterR2.length, 1, `时序拒后应恰好打 1 条 deferred error: ${JSON.stringify(errLines)}`);
+      assert.ok(deferredAfterR2[0].includes('/root/src/work/x-abc'), `deferred 日志应含被拒目录: ${deferredAfterR2[0]}`);
+      assert.equal(rec2.cleanupDone, undefined, `时序拒不应置位 cleanupDone: ${JSON.stringify(rec2)}`);
+      assert.equal(rec2.step, 'submitted', '挂点不改 step');
 
-    const ended = { ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } };
-    const r2 = await e.run(ended, injected);
-    assert.equal(e.cleanupCalls.length, 1);
-    const rec2 = e.readRec(t.id);
-    assert.equal(rec2.cleanupDone, undefined, `时序拒不应置位 cleanupDone: ${JSON.stringify(rec2)}`);
-    assert.equal(rec2.step, 'submitted', '挂点不改 step');
-
-    const r3 = await e.run(ended, injected);
+      // 置位轮：不再打 deferred
+      r3 = await e.run({ ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } }, injected);
+    } finally { console.error = origErr; }
     assert.equal(e.cleanupCalls.length, 2, `未置位应下轮重试 cleanup: ${JSON.stringify(e.cleanupCalls)}`);
     assert.equal(e.cleanupCalls[1].ticketId, t.id);
     assert.equal(e.cleanupCalls[1].hasLog, true);
-    assert.equal(e.readRec(t.id).cleanupDone, true, 'removed 后须置位');
-    assert.equal(r2.stage, 'submitted');
+    assert.equal(e.readRec(t.id).cleanupDone, true, '全清后须置位');
+    assert.equal(errLines.filter((l) => l.includes('deferred for')).length, 1, `置位轮不应再打 deferred: ${JSON.stringify(errLines)}`);
     assert.equal(r3.stage, 'submitted');
 
     // 置位后第三轮：守卫拦截，不再调
-    await e.run(ended, injected);
+    await e.run({ ...t, ended: { by: 'executor', outcome: 'completed', at: '2026-12-31T00:00:00Z' } }, injected);
     assert.equal(e.cleanupCalls.length, 2, `置位后不应再调 cleanup: ${JSON.stringify(e.cleanupCalls)}`);
   } finally { e.main.close(); }
 });
 
-test('(d2) 混合返回：removed 非空且 skipped 非空（同票多目录，部分已清）→ 置位不重试', async () => {
+test('(d2) 混合返回：removed 非空且 skipped 非空（同票多目录，部分已清）→ 不置位、打 deferred 重试；次轮全清 → 置位，cleanup 共调 2 次', async () => {
   const e = await makeSyncEnv();
   try {
     const t = liveTicket('tk-df2-d2');
     const origErr = console.error;
     const errLines = [];
     console.error = (...a) => errLines.push(a.map(String).join(' '));
-    let cleanupCalls = 0;
-    const injected = { cleanupEndedWorktree: () => { cleanupCalls++; return { removed: ['/root/src/work/x-abc'], skipped: ['/root/src/work/y-abc'], orphanBranches: [] }; } };
+    let calls = 0;
+    const results = [
+      { removed: ['/root/src/work/x-abc'], skipped: ['/root/src/work/y-abc'], orphanBranches: [] },  // 第一轮：mixed——A 已清，B 未合入被拒
+      { removed: ['/root/src/work/y-abc'], skipped: [], orphanBranches: [] },                        // 第二轮：A 已清扫不到，只剩 B；B 合入后放行
+    ];
+    const injected = { cleanupEndedWorktree: () => { calls++; return results[calls - 1]; } };
+    const ended = { ...t, ended: { by: 'executor', outcome: 'completed' } };
     let r2;
+    let recAfterMixed;
+    let r3;
     try {
       await e.run(t, injected);
-      r2 = await e.run({ ...t, ended: { by: 'executor', outcome: 'completed' } }, injected);
+      r2 = await e.run(ended, injected);
+      recAfterMixed = e.readRec(t.id);
+      const deferredAfterMixed = errLines.filter((l) => l.includes('deferred for') && l.includes(t.id));
+      assert.equal(calls, 1, `mixed 轮 cleanup 应恰好调 1 次: calls=${calls}`);
+      assert.ok(!recAfterMixed.cleanupDone, `mixed（部分清）不得置位，须下轮重试: ${JSON.stringify(recAfterMixed)}`);
+      assert.equal(deferredAfterMixed.length, 1, `mixed 轮应恰好打 1 条 deferred error: ${JSON.stringify(errLines)}`);
+      assert.ok(deferredAfterMixed[0].includes('/root/src/work/y-abc'), `deferred 日志应含未清目录 B: ${deferredAfterMixed[0]}`);
+
+      // 未置位 → 下轮重试；全清 → 置位，不再打 deferred
+      r3 = await e.run(ended, injected);
     } finally { console.error = origErr; }
     assert.equal(r2.stage, 'submitted');
-    assert.equal(cleanupCalls, 1, `票 ended 后应恰好调 1 次: calls=${cleanupCalls}`);
-    assert.equal(e.readRec(t.id).cleanupDone, true, 'removed 非空即置位（部分已清，不重试）');
-    assert.ok(!errLines.some((l) => l.includes('deferred for')), `removed 非空不应打 deferred: ${JSON.stringify(errLines)}`);
+    assert.equal(recAfterMixed.step, 'submitted', '挂点不改 step');
+    assert.equal(r3.stage, 'submitted');
+    assert.equal(calls, 2, `mixed 后应下轮重试 cleanup: calls=${calls}`);
+    assert.equal(e.readRec(t.id).cleanupDone, true, '剩余目录全清后须置位');
+    assert.equal(errLines.filter((l) => l.includes('deferred for')).length, 1, `置位轮不应再打 deferred: ${JSON.stringify(errLines)}`);
 
     // 置位后不重试
-    await e.run({ ...t, ended: { by: 'executor', outcome: 'completed' } }, injected);
-    assert.equal(cleanupCalls, 1, `混合返回置位后不应重试 cleanup: calls=${cleanupCalls}`);
+    await e.run(ended, injected);
+    assert.equal(calls, 2, `全清置位后不应重试 cleanup: calls=${calls}`);
   } finally { e.main.close(); }
 });
 

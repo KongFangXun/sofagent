@@ -2415,11 +2415,13 @@ async function syncTicketInner(ticket, deps = {}) {
         // 兜底：畸形返回（缺 removed/skipped）视为「已处理」置位，防 TypeError 炸整轮 poll
         const removedN = Array.isArray(res?.removed) ? res.removed.length : 0;
         const skippedN = Array.isArray(res?.skipped) ? res.skipped.length : 0;
-        // 重试语义：门禁因时序拒（分支未合入 / 脏树 / locked）→ skipped 非空且 removed 空 → 不置位，下轮重试；
-        // 已清 / 目录不存在 / 回滚失败成孤儿 / 抛异常 → 置位不再重试。
+        // 重试语义：全清（skipped 空）才置位；skipped 非空一律不置位，下轮重试，并打 deferred 日志（运维 grep「门禁拒了」的唯一入口）。
+        //   门禁因时序拒（分支未合入 / 脏树 / locked）→ removed 空且 skipped 非空 → 不置位重试；
+        //   mixed（部分清，同票多 skill 目录、部分已合入）→ 不置位重试；已清目录下轮扫不到，只处理剩余——否则未清目录永久残留且零可观测；
+        //   目录不存在 / 回滚失败成孤儿 / 抛异常 / 畸形返回 → skipped 空 → 置位不再重试。
         // 结构性限制（R1 异议 2/3，下卡另立）：桥开的 PR 不是 DSH own Thread，worker ready 即 ended，此时分支必未合入；
         // merge-base 门禁的 HEAD 是 worktree 所属主仓本地 main（生产 /root/src/DSH-SuperAgent，人工合并），非 station-sync 跟的 /opt/sofagent。
-        if (removedN > 0 || skippedN === 0) {
+        if (skippedN === 0) {
           rec.cleanupDone = true;
           persistRec(st, cfg, ticket.id, rec, deps);
         } else {
