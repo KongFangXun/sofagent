@@ -82,6 +82,13 @@ db.exec(`
   INSERT INTO role_grant VALUES ('u2','${DOM2}','signer','${T}','admin',NULL);
   INSERT INTO identity VALUES ('feishu','${FU2}','${DOM2}','u2','${T}',NULL);
 `);
+// OD-04 夹具：同一飞书账号 fu-dual 跨域双绑（u1/DOM 与 u2/DOM2）——全局口径下两行歧义 → null，按 approval 域收窄后各取本域行
+const FUD = 'fu-dual';
+db.exec(`
+  INSERT INTO identity VALUES ('feishu','${FUD}','${DOM}','u1','${T}',NULL);
+  INSERT INTO identity VALUES ('feishu','${FUD}','${DOM2}','u2','${T}',NULL);
+  INSERT INTO bot_binding VALUES ('bd2','${DOM2}','b.triage','o2','active',NULL,'${T}');
+`);
 
 const REFS = ['DEV-0001','DEV-0002','DEV-0003','DEV-0004','DEV-0005','DEV-0006','DEV-0007','DEV-0008','DEV-0009','DEV-0010','DEV-0011','DEV-0012','DEV-0013','DEV-0014','DEV-0015','DEV-0016','DEV-0017','DEV-0018','DEV-0019','DEV-0020','DEV-0021','DEV-0022','DEV-0023','DEV-0024','DEV-0025','DEV-0026','DEV-0027','DEV-0028'];
 const approvalOf = {};
@@ -483,6 +490,97 @@ try {
     assert.equal(rNoMap.body.code, 'IDENTITY_NOT_MAPPED');
     assert.equal(rNoMap.body.message, 'identity 无映射');
     assert.ok(!rNoMap.body.message.includes('fu_nomap'), `回执透出内部身份串：${rNoMap.body.message}`);
+  });
+
+  // ── OD-04：卡片回调按 approval 所在域解 identity（同账号跨域双绑不再被全局歧义吃掉）──
+  db.exec(`
+    INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+      VALUES ('DEV-0073','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+    INSERT INTO handoff_record VALUES ('rc_73', 73, '${DOM}', 't-73', 'DEV-0073',
+      'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+    INSERT INTO approval VALUES ('ap_73', 73, '${DOM}','sign','task','t-73','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+    INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+      VALUES ('DEV-0074','${DOM2}','tech-dev','pending_sign',1,'org','u2','${T}');
+    INSERT INTO handoff_record VALUES ('rc_74', 74, '${DOM2}', 't-74', 'DEV-0074',
+      'bot','b.triage','org','u2','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+    INSERT INTO approval VALUES ('ap_74', 74, '${DOM2}','sign','task','t-74','u2','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+  `);
+  approvalOf['DEV-0073'] = { approval_id: 'ap_73', task: 't-73', params: { object_ref: 'DEV-0073', expected_version: 1 } };
+  approvalOf['DEV-0074'] = { approval_id: 'ap_74', task: 't-74', params: { object_ref: 'DEV-0074', expected_version: 1 } };
+  issueNonce('nc_od04_d1', 'DEV-0073');
+  issueNonce('nc_od04_d2', 'DEV-0074', { domain: DOM2 });
+  const od04CardEvent = (approvalId, nonce, ref) => ({
+    schema: '2.0', header: { event_type: 'card.action.trigger' },
+    event: { operator: { user_id: FUD }, action: { value: { action: 'sign', approval_id: approvalId, params: { object_ref: ref, expected_version: 1 }, expected_version: 1, nonce } } },
+  });
+
+  const rOd04d1 = await postLive(JSON.stringify(od04CardEvent('ap_73', 'nc_od04_d1', 'DEV-0073')));
+  await check('OD-04 双绑 · DOM 卡回调按本域解 identity → 200 落账（全局歧义不再误拒）', () => {
+    assert.equal(rOd04d1.status, 200, JSON.stringify(rOd04d1.body));
+    assert.equal(outcomeOf('DEV-0073'), 'accept');
+  });
+
+  const rOd04d2 = await postLive(JSON.stringify(od04CardEvent('ap_74', 'nc_od04_d2', 'DEV-0074')));
+  await check('OD-04 双绑 · DOM2 卡回调按本域解 identity → 200 落账', () => {
+    assert.equal(rOd04d2.status, 200, JSON.stringify(rOd04d2.body));
+    assert.equal(outcomeOf('DEV-0074'), 'accept');
+  });
+
+  issueNonce('nc_od04_cross', 'DEV-0073');
+  const rOd04cross = await postLive(JSON.stringify({
+    schema: '2.0', header: { event_type: 'card.action.trigger' },
+    event: { operator: { user_id: FU2 }, action: { value: { action: 'sign', approval_id: 'ap_73', params: { object_ref: 'DEV-0073', expected_version: 1 }, expected_version: 1, nonce: 'nc_od04_cross' } } },
+  }));
+  await check('OD-04 跨域：他域身份点本域卡 → 401 IDENTITY_NOT_MAPPED · nonce 不消费', () => {
+    assert.equal(rOd04cross.status, 401, JSON.stringify(rOd04cross.body));
+    assert.equal(rOd04cross.body.code, 'IDENTITY_NOT_MAPPED');
+    assert.equal(consumedOf('nc_od04_cross'), null);
+  });
+
+  const rOd04text = await postLive(JSON.stringify({
+    schema: '2.0', event: { operator: { user_id: FUD }, message: { text: '同意' } },
+  }));
+  await check('OD-04 纯消息回调（无 approval_id）双绑仍全局歧义 → 401 IDENTITY_NOT_MAPPED', () => {
+    assert.equal(rOd04text.status, 401, JSON.stringify(rOd04text.body));
+    assert.equal(rOd04text.body.code, 'IDENTITY_NOT_MAPPED');
+  });
+
+  // ── OD-04 回退全局分支夹具：approval 查不到 / approval_id 非字符串 → 回退全局口径，不误按空域误拒 ──
+  db.exec(`
+    INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+      VALUES ('DEV-0075','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+    INSERT INTO handoff_record VALUES ('rc_75', 75, '${DOM}', 't-75', 'DEV-0075',
+      'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+    INSERT INTO approval VALUES ('ap_75', 75, '${DOM}','sign','task','t-75','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+    INSERT INTO object_state (object_ref, domain_id, object_type, state, version, holder_kind, holder_ref, updated_at)
+      VALUES ('DEV-0076','${DOM}','tech-dev','pending_sign',1,'org','u1','${T}');
+    INSERT INTO handoff_record VALUES ('rc_76', 76, '${DOM}', 't-76', 'DEV-0076',
+      'bot','b.triage','org','u1','pass',NULL,'提交签字','sha:x',0,1,'assigned','pending_sign','${T}','${T}', NULL);
+    INSERT INTO approval VALUES ('ap_76', 76, '${DOM}','sign','task','t-76','u1','${T}','x',NULL,NULL,NULL,'sha:ev',1,NULL);
+  `);
+  approvalOf['DEV-0075'] = { approval_id: 'ap_75', task: 't-75', params: { object_ref: 'DEV-0075', expected_version: 1 } };
+  approvalOf['DEV-0076'] = { approval_id: 'ap_76', task: 't-76', params: { object_ref: 'DEV-0076', expected_version: 1 } };
+  const od04FallbackEvent = (approvalId, nonce, ref) => ({
+    schema: '2.0', header: { event_type: 'card.action.trigger' },
+    event: { operator: { user_id: FU }, action: { value: { action: 'sign', approval_id: approvalId, params: { object_ref: ref, expected_version: 1 }, expected_version: 1, nonce } } },
+  });
+
+  issueNonce('nc_od04_missing', 'DEV-0075');
+  const rOd04missing = await postLive(JSON.stringify(od04FallbackEvent('ap_ghost_missing', 'nc_od04_missing', 'DEV-0075')));
+  await check('OD-04 回退：approval_id 指向不存在的 approval 行 → 回退全局单行身份（不误按空域误拒），nonce/approval 不符 → 400', () => {
+    assert.equal(rOd04missing.status, 400, JSON.stringify(rOd04missing.body));
+    assert.equal(rOd04missing.body.code, 'INVALID_ARG');
+    assert.equal(consumedOf('nc_od04_missing'), null, '400 出口不消费 nonce');
+    assert.equal(outcomeOf('DEV-0075'), null, '不落账');
+  });
+
+  issueNonce('nc_od04_nonstr', 'DEV-0076');
+  const rOd04nonstr = await postLive(JSON.stringify(od04FallbackEvent(7, 'nc_od04_nonstr', 'DEV-0076')));
+  await check('OD-04 回退：approval_id 为非字符串 → 回退全局单行身份，nonce/approval 不符 → 400', () => {
+    assert.equal(rOd04nonstr.status, 400, JSON.stringify(rOd04nonstr.body));
+    assert.equal(rOd04nonstr.body.code, 'INVALID_ARG');
+    assert.equal(consumedOf('nc_od04_nonstr'), null, '400 出口不消费 nonce');
+    assert.equal(outcomeOf('DEV-0076'), null, '不落账');
   });
 
   // R7-R6-02：审批在 approval 表已不存在 → ANCHOR_NOT_FOUND 固定文案，回执不带 approvalId。
@@ -1281,16 +1379,16 @@ try {
         assert.equal(rNoId.body.card_update, undefined);
       });
 
-      // ㉝-b–e R1-09（message_id 绑定 · 迁移 0005）：跨域持己域 nonce 指他域 message_id → 403 CARD_MISMATCH 零 PATCH；
-      //      未回填（NULL）的老行一律零 PATCH；同域已消费 nonce 指另一张卡 message_id → 403 零 PATCH。
+      // ㉝-b–e R1-09（message_id 绑定 · 迁移 0005）：跨域身份先在 approval 域解不开 → 401 IDENTITY_NOT_MAPPED · 零 PATCH · nonce 不消费（㉝-b/㉝-c）；
+      //      未回填（NULL）的老行一律零 PATCH；同域已消费 nonce 指另一张卡 message_id → 403 CARD_MISMATCH 零 PATCH（㉝-e）。
       //      （同域过期 nonce 指本卡 message_id → 仍 409 + PATCH 1 见 ㉛；跨域过期/已消费指他域卡面正是残余-A/B 两种形态。）
       issueNonce('nc_d2_exp', 'DEV-0044', { domain: DOM2, expiresAt: '2026-12-01T00:00:00Z', messageId: 'om_d2_own' });
       const idxD2A = patchLog.length;
       const rD2A = await failClick(cardValueOf('DEV-0044', 'nc_d2_exp'), 'om_d1_victim', 'nc_d2a', FU2);
       await settlePatches();
-      await check('㉝-b R1-09 跨域 ✗ 己域过期 nonce 指他域 message_id → 403 CARD_MISMATCH · 零 PATCH · 他域卡面不动', () => {
-        assert.equal(rD2A.status, 403, JSON.stringify(rD2A.body));
-        assert.equal(rD2A.body.code, 'CARD_MISMATCH');
+      await check('㉝-b R1-09 跨域 ✗ 他域身份点本域过期卡 → 401 IDENTITY_NOT_MAPPED · 零 PATCH · nonce 不消费', () => {
+        assert.equal(rD2A.status, 401, JSON.stringify(rD2A.body));
+        assert.equal(rD2A.body.code, 'IDENTITY_NOT_MAPPED');
         assert.equal(patchLog.length, idxD2A, '对不上号的 message_id 不得发 PATCH');
         assert.equal(cardFace.get('om_d1_victim'), undefined, '他域卡面纹丝不动');
       });
@@ -1299,9 +1397,9 @@ try {
       const idxD2B = patchLog.length;
       const rD2B = await failClick(cardValueOf('DEV-0044', 'nc_d2_used'), 'om_d1_victim2', 'nc_d2b', FU2);
       await settlePatches();
-      await check('㉝-c R1-09 跨域 ✗ 己域已消费 nonce 指他域 message_id → 403 CARD_MISMATCH · 零 PATCH · 他域卡面不动', () => {
-        assert.equal(rD2B.status, 403, JSON.stringify(rD2B.body));
-        assert.equal(rD2B.body.code, 'CARD_MISMATCH');
+      await check('㉝-c R1-09 跨域 ✗ 他域身份点本域已消费卡 → 401 IDENTITY_NOT_MAPPED · 零 PATCH · 他域卡面不动', () => {
+        assert.equal(rD2B.status, 401, JSON.stringify(rD2B.body));
+        assert.equal(rD2B.body.code, 'IDENTITY_NOT_MAPPED');
         assert.equal(patchLog.length, idxD2B, '已消费 nonce 也不得指他域 message_id 改卡面');
         assert.equal(cardFace.get('om_d1_victim2'), undefined, '他域卡面纹丝不动');
       });
@@ -1955,11 +2053,9 @@ try {
       const idxXdom = patchLog.length;
       const rXdom = await postLive(JSON.stringify(clickXdom));
       await settlePatches(); // 零 PATCH 是负向判据：PATCH 在响应后才发出，须等后台窗口过了再判
-      await check('㉓-⑥ 跨域点他域卡 → 403 DOMAIN_MISMATCH · toast.type=error 且含「授权范围」· 零 PATCH · nonce 不消费 · 审批不动', () => {
-        assert.equal(rXdom.status, 403, JSON.stringify(rXdom.body));
-        assert.equal(rXdom.body.code, 'DOMAIN_MISMATCH');
-        assert.equal(rXdom.body.toast?.type, 'error', JSON.stringify(rXdom.body.toast));
-        assert.match(rXdom.body.toast?.content ?? '', /授权范围/, JSON.stringify(rXdom.body.toast));
+      await check('㉓-⑥ 跨域点他域卡 → 401 IDENTITY_NOT_MAPPED · 零 PATCH · nonce 不消费 · 审批不动', () => {
+        assert.equal(rXdom.status, 401, JSON.stringify(rXdom.body));
+        assert.equal(rXdom.body.code, 'IDENTITY_NOT_MAPPED');
         assert.equal(patchLog.length, idxXdom, `域闸漏了：发出了 ${patchLog.length - idxXdom} 次 PATCH`);
         assert.equal(consumedOf('nc_xdom'), null, '跨域点击不得消费 nonce');
         assert.equal(outcomeOf('DEV-0072'), null, '他域审批不得被动');

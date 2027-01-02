@@ -56,6 +56,17 @@ const IDEM_SCOPE_SEAL = 'seal_event';
 const IDEM_SCOPE_NOTIFY = 'approval_notify';
 /** 在飞占位有效期：result_json 为空且距今 <120s 视为在飞；≥120s 视为过期占位，回收后按首调执行一次 */
 const IDEM_IN_FLIGHT_TTL_MS = 120_000;
+/** 未来时刻容忍偏移：created_at 超前当前时刻超过 60s 视为异常占位（坏时间戳/时钟回拨），回收后按首调执行一次，不得把坑占死 */
+const IDEM_FUTURE_TOLERANCE_MS = 60_000;
+
+/** 幂等指纹用 canonical JSON：键名递归排序后再序列化，消除 detail 键序不同导致的假冲突（值不同仍判不等） */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((acc, k) => { acc[k] = canonicalJson(value[k]); return acc; }, {});
+  }
+  return value;
+}
 
 /** 缺表幂等建表（与 ensureCollabSchema 同风格；新库/未迁移库不 500） */
 function ensureEdgeIdem(db) {
@@ -87,7 +98,15 @@ function idemAcquire(db, scope, requestId, fingerprint) {
   if (!row) return { mode: 'first', row: null };
   if (row.fingerprint !== fingerprint) return { mode: 'conflict', row };
   if (row.result_json) return { mode: 'saved', row };
-  const age = Date.now() - Date.parse(row.created_at);
+  const createdAt = Date.parse(row.created_at);
+  // 时间戳不可解析视同过期占位；可解析但 age 为负（未来时刻）超容忍偏移 → 异常占位，同样回收重插
+  const age = Number.isFinite(createdAt) ? Date.now() - createdAt : IDEM_IN_FLIGHT_TTL_MS;
+  if (age < -IDEM_FUTURE_TOLERANCE_MS) {
+    db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run(scope, requestId);
+    db.prepare('INSERT OR IGNORE INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+      .run(scope, requestId, fingerprint, new Date().toISOString());
+    return { mode: 'first', row };
+  }
   if (age < IDEM_IN_FLIGHT_TTL_MS) return { mode: 'inflight', row };
   db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run(scope, requestId);
   db.prepare('INSERT OR IGNORE INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
@@ -292,7 +311,7 @@ export async function handleEdgeRoute(ctx) {
     const sealReqId = nonEmpty(body.request_id) ? body.request_id : null;
     let sealResult = null; let sealReplayed = false;
     if (sealReqId) {
-      const fp = crypto.createHash('sha256').update(`${body.subject}|${verdict}|${body.taskId}|${JSON.stringify(detail)}`).digest('hex');
+      const fp = crypto.createHash('sha256').update(`${body.subject}|${verdict}|${body.taskId}|${JSON.stringify(canonicalJson(detail))}`).digest('hex');
       const acq = idemAcquire(db, IDEM_SCOPE_SEAL, sealReqId, fp);
       if (acq.mode === 'conflict') return refuse('STATE_CONFLICT', 'request_id 复用：同一封链请求键对应不同内容（指纹不一致）', { retryable: false });
       if (acq.mode === 'inflight') return refuse('STATE_CONFLICT', '同请求封链进行中（幂等占位未过期），稍后重试', { retryable: true });

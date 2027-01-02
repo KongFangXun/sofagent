@@ -176,8 +176,23 @@ function send(res, status, payload) {
   res.end(text);
 }
 
-/** identity 映射（飞书 user_id → org_id）；未映射、已退役或跨域多行歧义都返回 null（fail-closed） */
-function mappedIdentity(db, imUserId) {
+/**
+ * identity 映射（飞书 user_id → org_id/domain_id）。
+ * 卡片回调带 approval_id：先按 approval 所在域收窄，在域内解 identity（与 card.mjs resolveFeishuReceive 同源口径）；
+ * 域内唯一 1 行才映射，0 行 / 多行 → null fail-closed（同账号跨域双绑不再被全局歧义吃掉）。
+ * 纯消息回调（无 approval_id）或 approval 无域：维持全局口径，多行歧义 → null。
+ */
+function mappedIdentityFor(db, ev, imUserId) {
+  const approvalId = ev?.action?.value?.approval_id;
+  if (typeof approvalId === 'string' && approvalId !== '') {
+    const ap = db.prepare('SELECT domain_id FROM approval WHERE approval_id = ?').get(approvalId);
+    if (ap && typeof ap.domain_id === 'string' && ap.domain_id !== '') {
+      const rows = db
+        .prepare("SELECT org_id, domain_id FROM identity WHERE im_source = 'feishu' AND im_userid = ? AND domain_id = ? AND retired_at IS NULL")
+        .all(imUserId, ap.domain_id);
+      return rows.length === 1 ? rows[0] : null;
+    }
+  }
   const rows = db
     .prepare("SELECT org_id, domain_id FROM identity WHERE im_source = 'feishu' AND im_userid = ? AND retired_at IS NULL")
     .all(imUserId);
@@ -600,14 +615,14 @@ async function handleEvent(db, ontology, event, now, opts = {}) {
   const imUserId = ev.operator?.user_id ?? null;
   if (!imUserId) return { status: 401, payload: body('IDENTITY_NOT_MAPPED', '事件里没有 operator.user_id（身份串由网关塞入）') };
 
-  const mapped = mappedIdentity(db, imUserId);
+  const mapped = mappedIdentityFor(db, ev, imUserId);
   if (!mapped) {
     // R7-R6-02：内部身份串 imUserId 不进回执；细节进日志，IDENTITY_NOT_MAPPED code 保留
     console.error(`identity 无映射: feishu:${imUserId}`);
     return { status: 401, payload: body('IDENTITY_NOT_MAPPED', 'identity 无映射') };
   }
-  // 身份口径统一走 issueToken（它自己会再查一遍映射，且退役即拒）
-  const issued = issueToken(db, { im_source: 'feishu', im_userid: imUserId });
+  // 身份口径统一走 issueToken（它自己会再查一遍映射，且退役即拒）；带域签发：按 approval 所在域取本域身份行
+  const issued = issueToken(db, { im_source: 'feishu', im_userid: imUserId, domain_id: mapped.domain_id });
   if (!issued.ok) return { status: 401, payload: body(issued.error.code, issued.error.message) };
 
   const myDomains = grantedDomains(db, mapped.org_id);

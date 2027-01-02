@@ -217,7 +217,8 @@ test('FIX-4: 过期在飞占位（≥120s 无 result_json）被回收，同 requ
   const rid = 'idem-seal-expired';
   const body = sealBody({ request_id: rid });
   const detail = body.detail;
-  const fp = crypto.createHash('sha256').update(`${body.subject}|${body.verdict}|${body.taskId}|${JSON.stringify(detail)}`).digest('hex');
+  const canon = (o) => Object.keys(o).sort().reduce((a, k) => { a[k] = o[k]; return a; }, {});
+  const fp = crypto.createHash('sha256').update(`${body.subject}|${body.verdict}|${body.taskId}|${JSON.stringify(canon(detail))}`).digest('hex');
   db.prepare('INSERT INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
     .run('seal_event', rid, fp, new Date(Date.now() - 121_000).toISOString());
   const before = sealCount();
@@ -253,4 +254,82 @@ test('FIX-4: notify 发卡失败删除幂等坑（不 409 占坑），清除失�
   assert.equal(second.status, 200, JSON.stringify(second.json));
   assert.equal(msgCalls.length, before + 1);
   assert.equal(idemRows('approval_notify').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('观察1: detail 键序不同、语义相同 → 指纹一致，重放 200 replayed，不误判冲突', async () => {
+  const rid = 'idem-seal-keyorder';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.ok, true);
+  // 键序整体重排（含嵌套对象层），值不变
+  const detailB = { task_id: 'TKP3-1', approvalHash: 'a'.repeat(64), ticket_id: 'tk-p3' };
+  const again = await post('/v1/seal/event', sealBody({ request_id: rid, detail: detailB }), sealTok);
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.equal(again.json.ok, true);
+  assert.equal(again.json.seq, first.json.seq);
+  assert.equal(again.json.replayed, true);
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('观察1: detail 值不同 → 指纹不等，仍 409 STATE_CONFLICT retryable:false', async () => {
+  const rid = 'idem-seal-valdiff';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const clash = await post('/v1/seal/event', sealBody({ request_id: rid, detail: { ticket_id: 'tk-p3', task_id: 'TKP3-1', approvalHash: 'c'.repeat(64) } }), sealTok);
+  assert.equal(clash.status, 409, JSON.stringify(clash.json));
+  assert.equal(clash.json.error.code, 'STATE_CONFLICT');
+  assert.equal(clash.json.error.retryable, false);
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
+});
+
+test('观察3: 未来时刻占位（created_at 超前 600s）被回收，同 request_id 首调执行一次落链，不 409 占坑', async () => {
+  const rid = 'idem-seal-future';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  // 回拨成在飞占位：复制已落坑的指纹，created_at 拨到 600s 后（坏时间戳/时钟回拨）
+  const row = idemRows('seal_event').find((r) => r.request_id === rid);
+  db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run('seal_event', rid);
+  db.prepare('INSERT INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run('seal_event', rid, row.fingerprint, new Date(Date.now() + 600_000).toISOString());
+  const before = sealCount();
+  const again = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.equal(again.json.ok, true);
+  assert.equal(sealCount(), before + 1, '未来占位回收后首调执行一次落链');
+  const rows = idemRows('seal_event').filter((r) => r.request_id === rid);
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].result_json, '回收后首调已回写 result_json');
+});
+
+test('观察3: 未来时刻在容忍偏移内（+30s）仍按在飞占位 → 409 retryable:true（不误回收）', async () => {
+  const rid = 'idem-seal-future-tol';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const row = idemRows('seal_event').find((r) => r.request_id === rid);
+  db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run('seal_event', rid);
+  db.prepare('INSERT INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run('seal_event', rid, row.fingerprint, new Date(Date.now() + 30_000).toISOString());
+  const before = sealCount();
+  const again = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(again.status, 409, JSON.stringify(again.json));
+  assert.equal(again.json.error.code, 'STATE_CONFLICT');
+  assert.equal(again.json.error.retryable, true);
+  assert.equal(sealCount(), before, '在飞占位不二次落链');
+});
+
+test('观察3: 容忍边界恰好 +60s（age = -60_000）仍按在飞占位 → 409 retryable:true（严格小于才回收）', async () => {
+  const rid = 'idem-seal-future-edge';
+  const first = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  const row = idemRows('seal_event').find((r) => r.request_id === rid);
+  db.prepare('DELETE FROM edge_idem WHERE scope = ? AND request_id = ?').run('seal_event', rid);
+  db.prepare('INSERT INTO edge_idem (scope, request_id, fingerprint, result_json, created_at) VALUES (?,?,?,NULL,?)')
+    .run('seal_event', rid, row.fingerprint, new Date(Date.now() + 60_000).toISOString());
+  const before = sealCount();
+  const again = await post('/v1/seal/event', sealBody({ request_id: rid }), sealTok);
+  assert.equal(again.status, 409, JSON.stringify(again.json));
+  assert.equal(again.json.error.code, 'STATE_CONFLICT');
+  assert.equal(again.json.error.retryable, true);
+  assert.equal(sealCount(), before, '边界在飞占位不二次落链');
+  assert.equal(idemRows('seal_event').filter((r) => r.request_id === rid).length, 1);
 });

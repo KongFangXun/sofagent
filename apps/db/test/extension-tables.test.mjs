@@ -253,6 +253,36 @@ test('doctor swarm 三表形状：0008 正向后 extension_shape_bad=[]；swarm_
   }
 });
 
+test('doctor edge_idem 形状：迁移正向后 extension_shape_bad=[]；缺列 → 形状报红退 1', () => {
+  process.env.SOFAGENT_TOKEN_SECRET = crypto.randomBytes(32).toString('hex');
+  const { tmp, dbFile } = makeMigratedDb();
+  try {
+    const clean = runDoctor(dbFile);
+    assert.equal(clean.code, 0, JSON.stringify(clean.doc));
+    assert.equal(clean.doc.ok, true);
+    assert.deepEqual(clean.doc.extension_shape_bad, []);
+
+    // 造错：drop 后重建 edge_idem，缺 fingerprint / result_json / created_at 三列
+    const db = openTestDb(dbFile);
+    db.exec('DROP TABLE edge_idem');
+    db.exec('CREATE TABLE edge_idem (scope TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY (scope, request_id))');
+    db.close();
+
+    const bad = runDoctor(dbFile);
+    assert.equal(bad.code, 1);
+    assert.equal(bad.doc.ok, false);
+    assert.ok(bad.doc.extension_shape_bad.some((x) => x.startsWith('edge_idem(缺 ')), JSON.stringify(bad.doc.extension_shape_bad));
+    assert.match(bad.doc.extension_shape_bad.join(' '), /fingerprint/);
+    assert.match(bad.doc.extension_shape_bad.join(' '), /result_json/);
+    assert.match(bad.doc.extension_shape_bad.join(' '), /created_at/);
+    const h = runDoctorText(dbFile);
+    assert.equal(h.code, 1);
+    assert.ok(h.stdout.includes('edge_idem(缺 '), h.stdout);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('白名单扩展表共 11 项：token_revocation 居首，协同六表 + 协同板三表 + 边界幂等表在列', () => {
   assert.equal(ALLOWED_EXTENSION_TABLES.length, 11);
   assert.equal(ALLOWED_EXTENSION_TABLES[0], 'token_revocation');

@@ -573,6 +573,13 @@ export function doctor(dbFile, { json = false } = {}) {
       const missCols = required.filter((c) => !cols.includes(c));
       if (missCols.length) extensionShapeBad.push(`${table}(缺 ${missCols.join('/')} 列)`);
     }
+    // 边界幂等表 edge_idem（edge-http.mjs 懒建）：存在才判列形状；缺必备列进 extension_shape_bad，与上面同语义
+    const EDGE_IDEM_COLUMNS = ['scope', 'request_id', 'fingerprint', 'result_json', 'created_at'];
+    if (tables.includes('edge_idem')) {
+      const cols = db.prepare('PRAGMA table_info(edge_idem)').all().map((c) => c.name);
+      const missCols = EDGE_IDEM_COLUMNS.filter((c) => !cols.includes(c));
+      if (missCols.length) extensionShapeBad.push(`edge_idem(缺 ${missCols.join('/')} 列)`);
+    }
 
     // 外键体检：跨表引用断了，账本再齐也是假的（退回/签字都会指到不存在的行）
     const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
