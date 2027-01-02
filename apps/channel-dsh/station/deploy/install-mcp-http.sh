@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # install-mcp-http.sh —— 幂等安装 MCP HTTP 网关 unit，指向主仓 /opt/sofagent/apps/mcp
 #
-# 背景：生产 /opt/sofagent-mcp-gateway/ 是 2026-12-31 手工拷贝，非 git，与主仓已分叉
+# 背景：生产 /opt/sofagent-mcp-gateway/ 曾是 2026-12-31 手工拷贝，非 git，与主仓分叉
 #      （server.mjs 少 4 个协同工具：agent_search / collab_list / collab_offer / collab_decide）。
 #      本脚本把 unit 切到主仓路径，消除分叉；之后随 station-sync ff 自动跟进。
+#      该死目录已于 2027-01-02 归档删除（/var/backups/sofagent-mcp-gateway-<ts>.tgz）。
 #
 # 行为：
 #   - 幂等：内容一致则不重写（no-op）

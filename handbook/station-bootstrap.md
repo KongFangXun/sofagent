@@ -48,8 +48,9 @@ Environment="STATION_SYNC_RESTART=sofagent-console station-ledger-bridge dsh-fei
 
 ## 4. MCP 网关切主仓（DF1 同批）
 
-**为什么**：`/opt/sofagent-mcp-gateway/` 是 2026-12-31 手工拷贝，非 git；比主仓 `apps/mcp/` 少 4 个协同工具、
+**为什么**：`/opt/sofagent-mcp-gateway/` 曾是 2026-12-31 手工拷贝，非 git；比主仓 `apps/mcp/` 少 4 个协同工具、
 `ports.mjs` 缺 `gate_route` 透传和 `artifacts_json` 列。切到主仓后随 ff 自动跟进，消除分叉。
+该目录已于 2027-01-02 归档删除（`/var/backups/sofagent-mcp-gateway-<ts>.tgz`）。
 
 步骤：
 
