@@ -40,6 +40,14 @@ function statusStub(status, body, { headers = {} } = {}) {
   });
 }
 
+function readableFrom(chunks) {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) { for (const c of chunks) controller.enqueue(enc.encode(c)); controller.close(); },
+  });
+  return stream;
+}
+
 function baseConfig(over = {}) {
   return {
     default: 'cloud',
@@ -163,7 +171,7 @@ test('9. 非 /v1 路径回 404', async () => {
   await gateway.close();
 });
 
-test('10. 主回 429 不降级：客户端收 429 PROVIDER_REJECTED，fallback 计数 0', async () => {
+test('10. 单 key 主回 429 不降级不换 key：客户端收 429 PROVIDER_REJECTED，fallback 计数 0', async () => {
   const localCalls = { n: 0 };
   const fetchImpl = async (url) => {
     if (url.includes('/cloud')) return statusStub(429, {}, { headers: { 'retry-after': '3' } })();
@@ -182,7 +190,7 @@ test('10. 主回 429 不降级：客户端收 429 PROVIDER_REJECTED，fallback �
   await gateway.close();
 });
 
-test('11. 主回 401 不降级：客户端收 401，fallback 计数 0', async () => {
+test('11. 单 key 主回 401 不降级不换 key：客户端收 401，fallback 计数 0', async () => {
   const localCalls = { n: 0 };
   const fetchImpl = async (url) => {
     if (url.includes('/cloud')) return statusStub(401, {})();
@@ -198,6 +206,153 @@ test('11. 主回 401 不降级：客户端收 401，fallback 计数 0', async ()
   assert.equal(localCalls.n, 0);
   await gateway.close();
 });
+
+test('10a. 多 key：主 key 429 → 换第二把重发成功，200 且 provider=cloud，fallback 计数 0', async () => {
+  const seen = [];
+  const localCalls = { n: 0 };
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) {
+      const auth = init?.headers?.Authorization || '';
+      seen.push(auth);
+      return auth.endsWith('k2') ? stubFetch(reply('ok-from-key2'))(url) : statusStub(429, {}, { headers: { 'retry-after': '3' } })();
+    }
+    localCalls.n += 1;
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1', FAKE_KEY2: 'k2' } });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 200);
+    assert.equal(out.body.provider, 'cloud');
+    assert.deepEqual(seen, ['Bearer k1', 'Bearer k2']);
+    assert.equal(localCalls.n, 0);
+      } finally { await gateway.close(); }
+  });
+
+test('10b. 多 key：主 key 401 → 换第二把重发成功，200 且 provider=cloud', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) {
+      const auth = init?.headers?.Authorization || '';
+      seen.push(auth);
+      return auth.endsWith('k2') ? stubFetch(reply('ok-from-key2'))(url) : statusStub(401, {})();
+    }
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1', FAKE_KEY2: 'k2' } });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 200);
+    assert.equal(out.body.provider, 'cloud');
+    assert.deepEqual(seen, ['Bearer k1', 'Bearer k2']);
+      } finally { await gateway.close(); }
+  });
+
+test('10c. 多 key：两把皆 429 → 透传 429 PROVIDER_REJECTED 带 Retry-After，不落 fallback，各打 1 次', async () => {
+  const seen = [];
+  const localCalls = { n: 0 };
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) {
+      seen.push(init?.headers?.Authorization || '');
+      return statusStub(429, {}, { headers: { 'retry-after': '7' } })();
+    }
+    localCalls.n += 1;
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1', FAKE_KEY2: 'k2' } });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 429);
+    assert.equal(out.body.code, 'PROVIDER_REJECTED');
+    assert.equal(out.retryAfter, '7');
+    assert.deepEqual(seen, ['Bearer k1', 'Bearer k2']);
+    assert.equal(localCalls.n, 0);
+      } finally { await gateway.close(); }
+  });
+
+test('10d. 多 key：数组含缺值 env → 跳过空 key，只用有值的那把（不因缺值 fail-closed）', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) { seen.push(init?.headers?.Authorization || ''); return stubFetch(reply('ok'))(url); }
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2_MISSING'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1' } });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 200);
+    assert.deepEqual(seen, ['Bearer k1']);
+      } finally { await gateway.close(); }
+  });
+
+test('10e. 多 key：全部 env 缺值 → fail-closed 502 PROVIDER_KEY_MISSING（与单 key 口径一致）', async () => {
+  const fetchImpl = async (url) => stubFetch(reply('never'))(url);
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY_A_MISSING', 'FAKE_KEY_B_MISSING'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: {} });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 502);
+    assert.equal(out.body.error, 'GATEWAY_ERROR');
+      } finally { await gateway.close(); }
+  });
+
+test('10f. 多 key：流式主 key 429 → 换第二把重发，SSE 正常回吐', async () => {
+  const seen = [];
+  const sse = readableFrom(['data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', 'data: [DONE]\n\n']);
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) {
+      const auth = init?.headers?.Authorization || '';
+      seen.push(auth);
+      if (!auth.endsWith('k2')) return statusStub(429, {})();
+      return { ok: true, status: 200, headers: { get: () => null }, body: sse };
+    }
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1', FAKE_KEY2: 'k2' } });
+  const port = await gateway.listen();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'x' }], stream: true }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 200);
+    assert.match(text, /hi/);
+    assert.deepEqual(seen, ['Bearer k1', 'Bearer k2']);
+      } finally { await gateway.close(); }
+  });
+
+test('10g. 多 key：非 401/429 的 4xx（403）不换 key，透传 403', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    if (url.includes('/cloud')) { seen.push(init?.headers?.Authorization || ''); return statusStub(403, {})(); }
+    return stubFetch(reply('fb'))(url);
+  };
+  const cfg = baseConfig();
+  cfg.providers.cloud.apiKeyEnv = ['FAKE_KEY', 'FAKE_KEY2'];
+  const gateway = createGateway({ config: cfg, fetchImpl, env: { FAKE_KEY: 'k1', FAKE_KEY2: 'k2' } });
+  const port = await gateway.listen();
+  try {
+    const out = await post(gateway, port, 'chat/completions', [{ role: 'user', content: 'x' }]);
+    assert.equal(out.status, 403);
+    assert.deepEqual(seen, ['Bearer k1']);
+      } finally { await gateway.close(); }
+  });
 
 test('12. 主回 500 降级 fallback：200 且 provider = fallback id，记 degraded_from', async () => {
   const localCalls = { n: 0 };

@@ -67,18 +67,36 @@ function normalizeUsage(parsed) {
   };
 }
 
-/** 装配鉴权头：openai-compat 走 Bearer；缺 key fail-closed；其余 kind 不带鉴权头 */
-function buildAuthHeaders(provider, env) {
+/** 解析 provider 的 key 列表：apiKeyEnv 为 string 或 string[]；按序取 env 中非空值，去空去重；全空 fail-closed */
+export function resolveApiKeys(provider, env) {
+  if (provider.kind !== 'openai-compat') return [];
+  const raw = provider.apiKeyEnv;
+  const names = Array.isArray(raw) ? raw : (typeof raw === 'string' ? [raw] : []);
+  const keys = [];
+  for (const n of names) {
+    const name = typeof n === 'string' ? n.trim() : '';
+    if (!name) continue;
+    const v = String(env[name] || '').trim();
+    if (v && !keys.includes(v)) keys.push(v);
+  }
+  if (!keys.length) {
+    throw Object.assign(new Error('provider 鉴权 key 缺失，fail-closed'), { code: 'PROVIDER_KEY_MISSING' });
+  }
+  return keys;
+}
+
+/** 装配鉴权头：openai-compat 走 Bearer（keys[keyIdx]）；非 openai-compat 不带鉴权头 */
+function buildAuthHeaders(provider, keys, keyIdx = 0) {
   const headers = { 'content-type': 'application/json' };
   if (provider.kind === 'openai-compat') {
-    const keyName = typeof provider.apiKeyEnv === 'string' ? provider.apiKeyEnv.trim() : '';
-    const apiKey = keyName ? String(env[keyName] || '').trim() : '';
-    if (!keyName || !apiKey) {
-      throw Object.assign(new Error('provider 鉴权 key 缺失，fail-closed'), { code: 'PROVIDER_KEY_MISSING' });
-    }
-    headers.Authorization = `Bearer ${apiKey}`;
+    headers.Authorization = `Bearer ${keys[keyIdx]}`;
   }
   return headers;
+}
+
+/** 上游 401/429 且还有下一把 key：换 key 重发；其余状态不换（4xx 透传 / 5xx 交 server 判降级） */
+function shouldRotateKey(status, keyIdx, keyCount) {
+  return (status === 401 || status === 429) && keyIdx + 1 < keyCount;
 }
 
 /** 上游 HTTP 非 2xx：分类为 http，附 status 与上游 Retry-After（若有），与非流式分支同口径 */
@@ -105,28 +123,35 @@ export async function callProvider(provider, body, { env = process.env, fetchImp
   if (typeof fetch !== 'function') throw new Error('fetch 不可用，fail-closed');
   const protocol = protocolOf(provider);
 
-  const headers = buildAuthHeaders(provider, env);
+  const keys = resolveApiKeys(provider, env);
   const upstreamBody = buildUpstreamBody(provider, body, false);
 
   const timeoutMs = Number(provider.timeoutMs) > 0 ? Number(provider.timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
   let res;
-  try {
-    res = await fetch(provider.baseUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(upstreamBody),
-      signal: ac.signal,
-      redirect: 'manual',
-    });
-  } catch (err) {
-    // 网络错 / 超时 / 中止：分类为 unreachable（保留原 message）
-    const e = err instanceof Error ? err : new Error(String(err));
-    e.kind = 'unreachable';
-    throw e;
-  } finally {
-    clearTimeout(timer);
+  const attempts = Math.max(1, keys.length); // 非 openai-compat 无鉴权 key，仍发 1 次
+  for (let keyIdx = 0; keyIdx < attempts; keyIdx++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      res = await fetch(provider.baseUrl, {
+        method: 'POST',
+        headers: buildAuthHeaders(provider, keys, keyIdx),
+        body: JSON.stringify(upstreamBody),
+        signal: ac.signal,
+        redirect: 'manual',
+      });
+    } catch (err) {
+      // 网络错 / 超时 / 中止：分类为 unreachable（保留原 message）；换 key 无意义，直接抛
+      const e = err instanceof Error ? err : new Error(String(err));
+      e.kind = 'unreachable';
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res && res.ok) break;
+    if (res && !shouldRotateKey(res.status, keyIdx, keys.length)) break;
+    // 换 key 前丢弃本包 body，释放连接
+    try { await res.body?.cancel(); } catch { /* ignore */ }
   }
   if (!res || !res.ok) throw classifyHttpError(res);
 
@@ -166,41 +191,56 @@ export async function callProviderStream(provider, body, { env = process.env, fe
   if (typeof fetch !== 'function') throw new Error('fetch 不可用，fail-closed');
   const protocol = protocolOf(provider);
 
-  const headers = buildAuthHeaders(provider, env);
+  const keys = resolveApiKeys(provider, env);
   const upstreamBody = buildUpstreamBody(provider, body, true);
 
   const timeoutMs = Number(provider.timeoutMs) > 0 ? Number(provider.timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const ac = new AbortController();
-  const onExternalAbort = () => ac.abort();
-  if (signal) {
-    if (signal.aborted) ac.abort();
-    else signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  let idleTimer = setTimeout(() => ac.abort(), timeoutMs);
+  const cleanupSignal = () => {
+    if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onExternalAbort);
+  };
+  let idleTimer;
   const heartbeat = () => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => ac.abort(), timeoutMs);
   };
 
+  // 首响应头阶段逐 key 试：401/429 且有下一把即换 key 重发（body 尚未消费，安全）
   let res;
-  try {
-    res = await fetch(provider.baseUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(upstreamBody),
-      signal: ac.signal,
-      redirect: 'manual',
-    });
-  } catch (err) {
+  let ac;
+  let onExternalAbort;
+  const attempts = Math.max(1, keys.length); // 非 openai-compat 无鉴权 key，仍发 1 次
+  for (let keyIdx = 0; keyIdx < attempts; keyIdx++) {
+    ac = new AbortController();
+    onExternalAbort = () => ac.abort();
+    if (signal) {
+      if (signal.aborted) ac.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    idleTimer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      res = await fetch(provider.baseUrl, {
+        method: 'POST',
+        headers: buildAuthHeaders(provider, keys, keyIdx),
+        body: JSON.stringify(upstreamBody),
+        signal: ac.signal,
+        redirect: 'manual',
+      });
+    } catch (err) {
+      clearTimeout(idleTimer);
+      cleanupSignal();
+      const e = err instanceof Error ? err : new Error(String(err));
+      e.kind = 'unreachable';
+      throw e;
+    }
+    if (res && res.ok) break;
+    if (res && !shouldRotateKey(res.status, keyIdx, keys.length)) break;
+    try { await res.body?.cancel(); } catch { /* ignore */ }
     clearTimeout(idleTimer);
-    if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onExternalAbort);
-    const e = err instanceof Error ? err : new Error(String(err));
-    e.kind = 'unreachable';
-    throw e;
+    cleanupSignal();
   }
   if (!res || !res.ok) {
     clearTimeout(idleTimer);
-    if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onExternalAbort);
+    cleanupSignal();
     throw classifyHttpError(res);
   }
 

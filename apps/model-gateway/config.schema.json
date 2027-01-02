@@ -18,7 +18,12 @@
           "protocol": { "type": "string", "enum": ["openai", "systemone"] },
           "baseUrl": { "type": "string", "minLength": 1, "pattern": "^https?://" },
           "model": { "type": "string", "minLength": 1 },
-          "apiKeyEnv": { "type": "string", "minLength": 1 },
+          "apiKeyEnv": {
+            "anyOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            ]
+          },
           "timeoutMs": { "type": "integer", "minimum": 1 },
           "rateLimit": {
             "type": "object",
